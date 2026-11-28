@@ -1,11 +1,12 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import maplibregl,{type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type {Catalog,Settings,Vehicle} from '../types';
+import {fmt} from '../types';
 import {delayColors,delayGlyph,deviationText,liveRouteColor as routeColor,lossColors,shortMinutes,textOn,type LossLevel} from '../delay';
 import {useLiveVehicles} from '../live';
 import {useApi} from '../useApi';
-import {along,bounds,metres,motionPath,type LngLat} from './geo';
+import {along,bounds,metres,motionPath,nearestStop,type LngLat} from './geo';
 import {midpoint,segments} from './traffic';
 import {Search} from './Search';
 import {Sheet} from './Sheet';
@@ -14,6 +15,7 @@ import {StopCard} from './StopCard';
 import {SegmentCard,type Loss} from './SegmentCard';
 import {RoutePanel,type Filters,type RouteSelection} from './RoutePanel';
 import {Legend} from './Legend';
+import {useGeolocation} from './useGeolocation';
 
 // Base map of the city transport portal: the same Smart Transport tile server (512 px retina tiles,
 // open CORS). VITE_MAP_TILES switches to another raster source, e.g. https://tile.openstreetmap.org/{z}/{x}/{y}.png
@@ -70,8 +72,14 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
   const [filters,setFilters]=useState<Filters>({lowFloor:false,late:false,critical:false,stops:true,lines:true,losses:true});
   const [period,setPeriod]=useState('1h');
   const [panel,setPanel]=useState(wide());
-  const [card,setCard]=useState<Card>(link.vehicle?{kind:'vehicle',id:link.vehicle}:link.segment?{kind:'segment',id:link.segment}:null);
+  const [card,setCard]=useState<Card>(link.vehicle?{kind:'vehicle',id:link.vehicle}:link.segment?{kind:'segment',id:link.segment}:link.stop?{kind:'stop',id:link.stop}:null);
   const [follow,setFollow]=useState<string|null>(null);
+  const [autoLocate]=useState(()=>matchMedia('(max-width: 760px), (pointer: coarse) and (hover: none)').matches
+    &&!link.stop&&!link.vehicle&&!link.segment&&!link.routes?.length);
+  const {location,locate}=useGeolocation(autoLocate);
+  const [showNearby,setShowNearby]=useState(true);
+  const fix=location.status==='located'?location:null;
+  const nearby=useMemo(()=>fix&&catalog.data?nearestStop(fix.point,fix.accuracy,catalog.data.stops):null,[fix,catalog.data]);
   const losses=useApi<{segments:Loss[];min_observations:number}>(filters.losses?'analytics/losses?period='+period:null,period==='15m'||period==='1h'?60000:300000);
   const motion=useRef(new Map<string,Motion>()),vehiclesRef=useRef<Vehicle[]>([]);
   const routeById=useMemo(()=>new Map(catalog.data?.routes.map(r=>[r.id,r])??[]),[catalog.data]);
@@ -88,9 +96,8 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
     catch{setMapError('Карта не поддерживается этим браузером (нужен WebGL).');return;}
     mapRef.current=map;
     map.touchZoomRotate.disableRotation();
-    // Zoom and geolocation on the right edge, vertically centred, like on the city portal.
+    // Zoom on the right edge, vertically centred, like on the city portal.
     map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
-    map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true}}),'top-right');
     map.on('error',e=>{if(String(e.error?.message??'').toLowerCase().includes('tile'))setMapError('Не удалось загрузить часть подложки карты');});
     map.on('dragstart',()=>setFollow(null));
     // style.load does not wait for base tiles: a slow tile server must not delay buses and routes.
@@ -125,7 +132,7 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
         filter:['!=',['get','equipment'],''],layout:{'icon-image':['get','equipment'],'icon-anchor':'bottom',
           'icon-offset':[0,-18],'icon-allow-overlap':false,'icon-padding':2,'symbol-sort-key':['get','rank']}});
       const hit=(layer:string,kind:'vehicle'|'stop'|'segment')=>{
-        map.on('click',layer,e=>{if(e.defaultPrevented)return;const id=e.features?.[0]?.properties?.id;if(id){e.preventDefault();setCard({kind,id:String(id)});if(kind!=='vehicle')setFollow(null);}});
+        map.on('click',layer,e=>{if(e.defaultPrevented)return;const id=e.features?.[0]?.properties?.id;if(id){e.preventDefault();setShowNearby(false);setCard({kind,id:String(id)});if(kind!=='vehicle')setFollow(null);}});
         map.on('mouseenter',layer,()=>{map.getCanvas().style.cursor='pointer';});map.on('mouseleave',layer,()=>{map.getCanvas().style.cursor='';});
       };
       hit('veh-drop','vehicle');hit('veh-label','vehicle');hit('veh-equipment','vehicle');hit('stops','stop');hit('losses','segment');
@@ -134,9 +141,6 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
     return ()=>{map.remove();mapRef.current=null;};
   },[]);
   const source=(id:string)=>mapRef.current?.getSource(id) as GeoJSONSource|undefined;
-
-  const opened=useRef(false);
-  useEffect(()=>{if(link.stop&&ready&&catalog.data&&!opened.current){opened.current=true;openStop(link.stop);}},[link.stop,ready,catalog.data]);
 
   // Route lines: selected routes; for a selected bus its route with the current direction emphasised.
   const cardVehicle=card?.kind==='vehicle'?live.vehicles.find(v=>v.id===card.id):undefined;
@@ -223,28 +227,74 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
 
   function fit(points:LngLat[]){const b=bounds(points);if(b&&mapRef.current)mapRef.current.fitBounds(b,{padding:{top:80,bottom:wide()?60:Math.round(innerHeight*0.45),left:wide()&&panel?420:40,right:wide()?420:40},maxZoom:16,duration:reduceMotion?0:600});}
   function focusRoute(id:string){
+    setShowNearby(false);
     setSelection(s=>({routes:s.routes.includes(id)?s.routes:[...s.routes,id],lines:s.lines.includes(id)?s.lines:[...s.lines,id]}));
     const r=routeById.get(id);if(r)fit(r.directions.flatMap(d=>d.geometry));
   }
-  function openStop(id:string){
+  const openStop=useCallback((id:string)=>{
     const s=catalog.data?.stops.find(x=>x.id===id);
     if(s&&mapRef.current)mapRef.current.easeTo({center:[s.lon,s.lat],zoom:Math.max(mapRef.current.getZoom(),16),duration:reduceMotion?0:600,
       padding:wide()?{top:0,left:panel?400:0,bottom:0,right:420}:{top:0,left:0,right:0,bottom:Math.round(innerHeight*0.45)}});
-    setFollow(null);setCard({kind:'stop',id});
-  }
+    setShowNearby(false);setFollow(null);setCard({kind:'stop',id});
+  },[catalog.data,panel]);
+
+  const opened=useRef(false);
+  useEffect(()=>{
+    if(link.stop&&card?.kind==='stop'&&card.id===link.stop&&ready&&catalog.data&&!opened.current){
+      opened.current=true;openStop(link.stop);
+    }
+  },[link.stop,card,ready,catalog.data,openStop]);
+
+  useEffect(()=>{
+    const map=mapRef.current;
+    if(!map||!ready||!fix)return;
+    const dot=document.createElement('div');
+    dot.className='user-location-dot';
+    dot.setAttribute('aria-label','Ваша геопозиция');
+    const marker=new maplibregl.Marker({element:dot}).setLngLat(fix.point).addTo(map);
+    return ()=>{marker.remove();};
+  },[fix,ready]);
+
+  useEffect(()=>{
+    if(!showNearby||!fix)return;
+    if(nearby?.atStop)openStop(nearby.stop.id);
+    else if(ready&&fix.manual){
+      setFollow(null);
+      mapRef.current?.easeTo({center:fix.point,duration:reduceMotion?0:600});
+    }
+  },[fix,nearby,showNearby,ready,openStop]);
   // A segment opened from the dashboard: zoom to it once the catalogue and the layer are ready.
   useEffect(()=>{if(card?.kind!=='segment'||!ready)return;const seg=allSegments.find(s=>s.route_id+'|'+s.direction+'|'+s.seq===card.id);if(seg)fit(seg.path);},[card?.kind==='segment'?card.id:'',ready,allSegments.length]);
 
   const counts=useMemo(()=>{const m=new Map<string,number>();for(const v of live.vehicles)if(!v.stale)m.set(v.route_id,(m.get(v.route_id)??0)+1);return m;},[live.vehicles]);
   const routesPanel=<RoutePanel routes={catalog.data?.routes??[]} selection={selection} setSelection={setSelection} filters={filters} setFilters={setFilters} counts={counts} onFocus={focusRoute}/>;
   const title=!card?'':card.kind==='vehicle'?'Автобус':card.kind==='stop'?'Остановка':card.kind==='segment'?'Участок маршрута':'Выбор маршрутов';
+  const locationMessage=location.status==='pending'?'Определяем геопозицию…'
+    :location.status==='error'?location.message
+    :fix&&!catalog.data?(catalog.error?'Не удалось загрузить остановки.':'Загружаем остановки…')
+    :fix&&!nearby?'В справочнике пока нет остановок с маршрутами.':'';
   return <div className="map-page">
     <div ref={host} className="live-map-canvas" aria-label="Карта движения автобусов"/>
     {wide()&&<aside className={'left-panel'+(panel?' open':'')} aria-label="Выбор маршрутов">
       <button className="left-toggle" aria-expanded={panel} onClick={()=>setPanel(!panel)}><span aria-hidden="true">☰</span> Выбор маршрутов <i aria-hidden="true">{panel?'⌃':'⌄'}</i></button>
       {panel&&<div className="left-body">{routesPanel}</div>}
     </aside>}
-    <div className={'map-top'+(wide()&&panel?' shifted':'')}><Search catalog={catalog.data} onRoute={focusRoute} onStop={openStop}/></div>
+    <div className={'map-top'+(wide()&&panel?' shifted':'')}>
+      <div onFocusCapture={()=>setShowNearby(false)}><Search catalog={catalog.data} onRoute={focusRoute} onStop={openStop}/></div>
+      <div className="map-location">
+        <button className="fab" disabled={location.status==='pending'} onClick={()=>{setShowNearby(true);locate(true);}}>
+          <span aria-hidden="true">◎</span> Остановки рядом
+        </button>
+        {showNearby&&locationMessage&&<div className="location-message" role="status">{locationMessage}
+          {fix&&catalog.error&&<button className="link" onClick={catalog.retry}>Повторить</button>}
+        </div>}
+        {showNearby&&nearby&&!nearby.atStop&&<button className="location-offer" onClick={()=>openStop(nearby.stop.id)}>
+          <span>Ближайшая остановка · {nearby.distance<1000?fmt(Math.round(nearby.distance),0)+' м':fmt(nearby.distance/1000)+' км'}</span>
+          <strong>{nearby.stop.name}</strong>
+          {nearby.stop.description&&<span>{nearby.stop.description}</span>}
+        </button>}
+      </div>
+    </div>
     <div className="map-status" role="status">
       {catalog.error?<span className="bad">Справочник: {catalog.error}</span>:!catalog.data?<span>Загрузка справочника…</span>:catalog.data.routes.length===0?<span className="bad">Справочник пуст: сборщик ещё не загрузил маршруты</span>:null}
       {live.error&&<span className="bad">{live.error}</span>}
@@ -262,7 +312,7 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
         </div>
       </details>
     </div>
-    {!wide()&&!card&&<button className="routes-pill" onClick={()=>setCard({kind:'routes'})}><span aria-hidden="true">☰</span> Выбор маршрутов{selected.length?' · '+selected.length:''}</button>}
+    {!wide()&&!card&&<button className="routes-pill" onClick={()=>{setShowNearby(false);setCard({kind:'routes'});}}><span aria-hidden="true">☰</span> Выбор маршрутов{selected.length?' · '+selected.length:''}</button>}
     {card&&<Sheet key={card.kind+('id' in card?card.id:'')} title={title} onClose={()=>{setCard(null);setFollow(null);}}>
       {card.kind==='vehicle'&&<VehicleCard id={card.id} settings={settings} onStop={openStop} following={follow===card.id}
         onFollow={on=>setFollow(on?card.id:null)} onAnalytics={onAnalytics}/>}

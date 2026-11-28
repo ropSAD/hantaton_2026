@@ -1,7 +1,19 @@
+import type {CatalogStop} from '../types';
+
 export type LngLat=[number,number];
 export function metres([a,b]:LngLat,[c,d]:LngLat){
   const k=Math.PI/180,x=(c-a)*k*Math.cos((b+d)/2*k),y=(d-b)*k;
   return Math.sqrt(x*x+y*y)*6371000;
+}
+const AT_STOP_RADIUS_METRES=50;
+export function nearestStop(point:LngLat,accuracy:number,stops:CatalogStop[]){
+  let nearest:{stop:CatalogStop;distance:number}|null=null;
+  for(const stop of stops){
+    if(!stop.routes.length||!Number.isFinite(stop.lon)||!Number.isFinite(stop.lat))continue;
+    const distance=metres(point,[stop.lon,stop.lat]);
+    if(!nearest||distance<nearest.distance)nearest={stop,distance};
+  }
+  return nearest&&{...nearest,atStop:nearest.distance<=AT_STOP_RADIUS_METRES&&accuracy<=AT_STOP_RADIUS_METRES};
 }
 export function motionPath(from:LngLat,previousFix:LngLat,to:LngLat,points:LngLat[]|null):LngLat[]|null{
   if(!points||points.length<3)return null;
