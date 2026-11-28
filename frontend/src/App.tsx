@@ -58,9 +58,20 @@ function MapWorkspace(){
     </>}</main></>;
 }
 function App(){
-  const [page,setPage]=useState(location.hash==='#map'?'map':'dashboard');
+  const [page,setPage]=useState(location.hash==='#live'?'live':location.hash==='#map'?'map':'dashboard');
   function change(value:string){history.replaceState(null,'','#'+value);setPage(value);}
-  return <><header><div className="brand"><b>Р</b> Рейс</div><nav aria-label="Разделы"><button aria-pressed={page==='dashboard'} onClick={()=>change('dashboard')}>Соблюдение расписания</button><button aria-pressed={page==='map'} onClick={()=>change('map')}>Карта участков</button></nav></header>{page==='dashboard'?<Dashboard/>:<MapWorkspace/>}</>;
+  const portal='https://bus.admsurgut.ru/#/transport_realtime';
+  return <><header><div className="brand"><b>Р</b> Рейс</div><nav aria-label="Разделы">
+    <button aria-pressed={page==='dashboard'} onClick={()=>change('dashboard')}>Соблюдение расписания</button>
+    <button aria-pressed={page==='map'} onClick={()=>change('map')}>Карта участков</button>
+    <button aria-pressed={page==='live'} onClick={()=>change('live')}>Автобусы онлайн</button>
+  </nav></header>
+    {page==='live'?<main>
+      <div className="heading"><h1>Автобусы онлайн</h1><a href={portal} target="_blank" rel="noreferrer">Открыть на городском портале ↗</a></div>
+      <p>Выберите маршрут в списке на карте, чтобы увидеть его автобусы.</p>
+      <iframe className="live-map" title="Движение автобусов Сургута · ЕТП" src={portal}/>
+    </main>:page==='map'?<MapWorkspace/>:<Dashboard/>}
+  </>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
 

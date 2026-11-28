@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Query
 from psycopg.rows import dict_row
 
 from analytics import summarize
+from etp import fetch_positions
 from punctuality import report_router
 
 app = FastAPI(title="Рейс · Сургут", version="0.1.0")
@@ -83,4 +84,15 @@ def vehicles(route_id: str, direction: int = Query(0, ge=0, le=1)):
 
 
 app.include_router(report_router(database))
+
+
+@app.get("/api/etp/vehicles")
+def etp_vehicles(route_id: int = Query(gt=0)):
+    token, uid = os.environ.get("ETP_TOKEN"), os.environ.get("ETP_WUID")
+    if not token:
+        raise HTTPException(503, "Задайте ETP_TOKEN для доступа к ЕТП")
+    try:
+        return fetch_positions(route_id, token, uid)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise HTTPException(502, "ЕТП недоступен или вернул неожиданный ответ") from exc
 
