@@ -1,0 +1,49 @@
+name: Test and build
+on: [push, pull_request]
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.5
+        env:
+          POSTGRES_DB: reis
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/reis
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r backend/requirements.txt
+      - run: python -m unittest discover -s backend
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/schema.sql -f backend/operational.sql -f backend/realtime.sql
+      - run: python backend/import_data.py backend/sample
+      - run: python backend/import_data.py backend/sample
+      - name: Verify report API
+        run: |
+          python -m uvicorn main:app --app-dir backend --port 8888 &
+          curl --fail --retry 12 --retry-connrefused --retry-delay 1 http://localhost:8888/api/health
+          curl -fsS 'http://localhost:8888/api/punctuality?route_id=S12' | python -c "import json,sys; assert json.load(sys.stdin)['total_rows'] == 240"
+          curl -fsS 'http://localhost:8888/api/punctuality?route_id=S12&day_type=holiday' | python -c "import json,sys; assert json.load(sys.stdin)['total_rows'] == 0"
+          curl -fsS 'http://localhost:8888/api/punctuality/quality?route_id=S12' | python -c "import json,sys; d=json.load(sys.stdin); assert 'flags' in d and 'versions' in d"
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build
