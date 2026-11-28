@@ -2,13 +2,13 @@ import io
 import json
 import unittest
 from datetime import date, datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 import config
 from analytics import histogram, label_hours
 from catalog import assign_directions, parse_route
-from schedules import build_trips, parse_time, service_day
+from schedules import ScheduleLoader, build_trips, parse_time, service_day
 from smarttransport import ProviderError, SmartTransport, with_retries
 from vehicles import freshness, latest_per_device, parse_vehicle
 
@@ -137,6 +137,24 @@ class VehicleTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_surgut_schedule_uses_published_route_number_and_cyrillic_type(self):
+        points = [{"stationId": 101, "time": "08:12:00"}]
+        client = Mock(region=86002)
+        client.raw.return_value = {"type": "byTrips", "points": points}
+        self.assertEqual(ScheduleLoader(client).fetch(101, 32, DAY, number="10", route_type=1), points)
+        client.raw.assert_called_once_with(
+            "getStationSchedulesFull.php", {"sid": 101, "rnum": "10", "rtype": "А", "date": DAY.isoformat()}
+        )
+
+    def test_published_direction_keeps_opposite_trips_separate(self):
+        rows = [
+            dict(route_id="R", stop_id=stop, planned_at=parse_time(stamp, DAY), element_id="1", direction=direction)
+            for direction, stop, stamp in [(0, "A", "08:00"), (0, "B", "08:10"), (1, "B", "09:00"), (1, "A", "09:10")]
+        ]
+        calls, unplaced = build_trips(rows, {("R", 0): ["A", "B"], ("R", 1): ["B", "A"]})
+        self.assertEqual([(call[1], call[3]) for call in calls], [(0, 0), (0, 1), (1, 0), (1, 1)])
+        self.assertEqual(unplaced, 0)
+
     def test_time_shapes(self):
         at = lambda h, m, d=0: datetime(2026, 11, 28, h, m, tzinfo=LOCAL) + timedelta(days=d)
         self.assertEqual(parse_time("07:05", DAY), at(7, 5))

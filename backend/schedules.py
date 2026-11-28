@@ -1,4 +1,4 @@
-"""Official timetable from getStationSchedules -> planned stop calls (plan) for one service date.
+"""SmartTransport station timetables and planned calls for one service date.
 
 The PDF leaves the request date format and the shape of "time" open, so both are handled defensively:
 the date is tried as YYYY-MM-DD and then DD.MM.YYYY; "time" may be "HH:MM[:SS]", seconds or minutes of
@@ -17,6 +17,7 @@ import config
 log = logging.getLogger("schedules")
 SERVICE_DAY_START = time(3)  # times before 03:00 belong to the previous service day
 DATE_FORMATS = ("%Y-%m-%d", "%d.%m.%Y")
+SURGUT_ROUTE_TYPES = {1: "А", 3: "М"}
 
 
 def parse_time(value, day):
@@ -62,7 +63,10 @@ def build_trips(rows, sequences):
     calls, unplaced = [], 0
     by_trip = {}
     for row in rows:
-        key = (row["route_id"], row["element_id"]) if row.get("element_id") else (row["route_id"], None, row["stop_id"], row["planned_at"])
+        if row.get("element_id"):
+            key = (row["route_id"], row["element_id"], row.get("direction"))
+        else:
+            key = (row["route_id"], None, row["stop_id"], row["planned_at"])
         by_trip.setdefault(key, []).append(row)
     for key, items in by_trip.items():
         route_id = key[0]
@@ -72,6 +76,8 @@ def build_trips(rows, sequences):
         best, best_hits = None, 0
         for (route, direction), sequence in sequences.items():
             if route != route_id:
+                continue
+            if items[0].get("direction") is not None and direction != items[0]["direction"]:
                 continue
             hits = sum(1 for s in stops if s in sequence)
             if hits > best_hits:
@@ -99,7 +105,16 @@ class ScheduleLoader:
         self.sleep = sleep
         self.date_format = None
 
-    def fetch(self, sid, rid, day):
+    def fetch(self, sid, rid, day, *, number=None, route_type=None):
+        route_code = SURGUT_ROUTE_TYPES.get(route_type if route_type is not None else 1)
+        if self.client.region == 86002 and number and route_code:
+            self.date_format = DATE_FORMATS[0]
+            result = self.client.raw("getStationSchedulesFull.php", {
+                "sid": sid, "rnum": number, "rtype": route_code, "date": day.isoformat(),
+            })
+            if isinstance(result, dict) and isinstance(result.get("points"), list):
+                return result["points"]
+            return []
         formats = [self.date_format] if self.date_format else DATE_FORMATS
         last = None
         for fmt in formats:
@@ -114,14 +129,16 @@ class ScheduleLoader:
     def load_day(self, conn, day, now=None):
         """Download the timetable of `day` for every catalogued (route, station) and rebuild planned calls."""
         now = now or datetime.now(timezone.utc)
-        pairs = conn.execute("""SELECT DISTINCT r.id, r.external_id, s.id, s.external_id FROM route_stops rs
+        pairs = conn.execute("""SELECT DISTINCT r.id, r.external_id, s.id, s.external_id, r.number, r.route_type FROM route_stops rs
             JOIN routes r ON r.id=rs.route_id JOIN stops s ON s.id=rs.stop_id
             WHERE r.external_id IS NOT NULL AND s.external_id IS NOT NULL ORDER BY 1,3""").fetchall()
+        directions = {(route, external): direction for route, external, direction in conn.execute(
+            "SELECT route_id, external_id, direction FROM subroutes")}
         rows, unknown, failed = [], 0, 0
         pause = 1 / max(1, config.SCHEDULE_REQUESTS_PER_SECOND)
-        for route_id, rid, stop_id, sid in pairs:
+        for route_id, rid, stop_id, sid, number, route_type in pairs:
             try:
-                items = self.fetch(sid, rid, day)
+                items = self.fetch(sid, rid, day, number=number, route_type=route_type)
             except Exception as error:  # noqa: BLE001
                 failed += 1
                 log.warning("schedule %s/%s: %s", rid, sid, error)
@@ -134,24 +151,27 @@ class ScheduleLoader:
                     unknown += 1
                     continue
                 element = item.get("scheduleElementId")
+                subroute = (item.get("subroute") or {}).get("id")
                 rows.append(dict(route_id=route_id, stop_id=stop_id, planned_at=planned,
-                                 element_id=str(element) if element not in (None, "", 0) else None, ord=item.get("ord")))
+                                 element_id=str(element) if element not in (None, "", 0) else None,
+                                 direction=directions.get((route_id, subroute)), ord=item.get("ord")))
         sequences = {}
         for route, direction, stop in conn.execute("SELECT route_id,direction,stop_id FROM route_stops ORDER BY route_id,direction,seq"):
             sequences.setdefault((route, direction), []).append(stop)
         calls, unplaced = build_trips(rows, sequences)
-        with conn.transaction():
-            conn.execute("DELETE FROM station_schedules WHERE service_date=%s", (day,))
-            conn.cursor().executemany("""INSERT INTO station_schedules(service_date,route_id,stop_id,planned_at,element_id,ord)
+        if calls:
+            with conn.transaction():
+                if not failed:
+                    conn.execute("DELETE FROM station_schedules WHERE service_date=%s", (day,))
+                    conn.execute("""DELETE FROM stop_calls WHERE service_date=%s AND source='api' AND actual_at IS NULL""", (day,))
+                conn.cursor().executemany("""INSERT INTO station_schedules(service_date,route_id,stop_id,planned_at,element_id,ord)
                 VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-                                      [(day, r["route_id"], r["stop_id"], r["planned_at"], r["element_id"], r["ord"]) for r in rows])
-            # Replace the API plan of this day; calls with an observed fact keep their actual time.
-            conn.execute("""DELETE FROM stop_calls WHERE service_date=%s AND source IN ('api','plan') AND actual_at IS NULL""", (day,))
-            conn.cursor().executemany("""INSERT INTO stop_calls(route_id,direction,service_date,trip,seq,planned_at,status,source,version)
+                                          [(day, r["route_id"], r["stop_id"], r["planned_at"], r["element_id"], r["ord"]) for r in rows])
+                conn.cursor().executemany("""INSERT INTO stop_calls(route_id,direction,service_date,trip,seq,planned_at,status,source,version)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,'api',NULL) ON CONFLICT(route_id,direction,service_date,trip,seq)
-                DO UPDATE SET planned_at=excluded.planned_at""",
-                                      [(route, direction, day, trip, seq, planned, "scheduled" if planned >= now else "missing")
-                                       for route, direction, trip, seq, planned, _ in calls])
+                DO UPDATE SET planned_at=excluded.planned_at WHERE stop_calls.source='api' AND stop_calls.actual_at IS NULL""",
+                                          [(route, direction, day, trip, seq, planned, "scheduled" if planned >= now else "missing")
+                                           for route, direction, trip, seq, planned, _ in calls])
         kinds = {c[5] for c in calls}
         return dict(day=day.isoformat(), pairs=len(pairs), rows=len(rows), calls=len(calls), unknown_time=unknown,
                     unplaced=unplaced, failed=failed, trip_mode="/".join(sorted(kinds)) or "none",
@@ -159,7 +179,11 @@ class ScheduleLoader:
 
 
 def has_plan(conn, day):
-    return conn.execute("SELECT EXISTS(SELECT 1 FROM station_schedules WHERE service_date=%s)", (day,)).fetchone()[0]
+    start = datetime.combine(day, SERVICE_DAY_START, config.LOCAL)
+    return conn.execute("""SELECT EXISTS(SELECT 1 FROM station_schedules WHERE service_date=%s)
+        AND EXISTS(SELECT 1 FROM collector_runs WHERE task='schedule' AND ok AND items>0
+                   AND started_at >= %s AND started_at < %s)""",
+                        (day, start, start + timedelta(days=1))).fetchone()[0]
 
 
 def service_day(now=None):
