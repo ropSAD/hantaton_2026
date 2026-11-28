@@ -11,13 +11,14 @@ services:
       - ./backend/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
       - ./backend/operational.sql:/docker-entrypoint-initdb.d/002-operational.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U reis -d reis"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "reis", "-d", "reis"]
       interval: 3s
       timeout: 3s
       retries: 25
   backend:
+    image: reis-backend
     build: ./backend
-    environment:
+    environment: &backend_environment
       DATABASE_URL: postgresql://reis:${REIS_DB_PASSWORD}@db:5432/reis
     depends_on:
       db:
@@ -28,6 +29,19 @@ services:
       - "127.0.0.1:${REIS_PORT:-8080}:80"
     depends_on:
       - backend
+  smarttransport:
+    profiles: [smarttransport]
+    image: reis-backend
+    pull_policy: never
+    command: [python, import_smarttransport.py, --watch]
+    env_file:
+      - path: ./.env.smarttransport
+        required: false
+    environment: *backend_environment
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "on-failure:3"
 volumes:
   reis_db:
 

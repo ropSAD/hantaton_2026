@@ -7,6 +7,7 @@ import {useApi} from './useApi';
 import {Dashboard} from './Dashboard';
 import {OfficialPlan} from './OfficialPlan';
 import './style.css';
+import './transit.css';
 
 const sourceLabels={demo:'Модельные данные',archive:'Архив оператора',live:'Данные оператора'};
 const legend=['< 2 мин','2–4 мин','4–6 мин','≥ 6 мин','Мало данных'];
@@ -60,7 +61,7 @@ function MapWorkspace(){
 function App(){
   const [page,setPage]=useState(location.hash==='#map'?'map':'dashboard');
   function change(value:string){history.replaceState(null,'','#'+value);setPage(value);}
-  return <><header><div className="brand"><b>Р</b> Рейс</div><nav aria-label="Разделы"><button aria-pressed={page==='dashboard'} onClick={()=>change('dashboard')}>Соблюдение расписания</button><button aria-pressed={page==='map'} onClick={()=>change('map')}>Карта участков</button></nav></header>{page==='dashboard'?<Dashboard/>:<MapWorkspace/>}</>;
+  return <><a className="skip-content" href="#content">К содержимому</a><header><div className="masthead"><div className="brand"><i aria-hidden="true" className="brand-mark"/>Рейс</div><nav aria-label="Разделы"><button aria-pressed={page==='dashboard'} onClick={()=>change('dashboard')}>Сводка</button><button aria-pressed={page==='map'} onClick={()=>change('map')}>Карта участков</button></nav><div className="locality">Сургут <span>UTC+5</span></div></div></header><div id="content" tabIndex={-1}>{page==='dashboard'?<Dashboard/>:<MapWorkspace/>}</div></>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
 

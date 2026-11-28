@@ -21,8 +21,25 @@ function monthEnd(month:string){
 }
 function TableShell({children}:{children:ReactNode}){return <div className="dash-scroll">{children}</div>;}
 function ErrorBox({label,retry}:{label:string;retry:()=>void}){return <p className="dash-error" role="alert">{label} <button onClick={retry}>Повторить запрос</button></p>;}
-function Kpi({label,value,detail}:{label:string;value:string;detail:string}){
-  return <div className="kpi"><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>;
+function Overview({summary:s}:{summary:Metric}){
+  const counts=[
+    {label:'В допуске',value:s.within,kind:'on-time'},
+    {label:'Вне допуска',value:s.count-s.within,kind:'outside'},
+    {label:'Без замера',value:s.scheduled-s.count,kind:'unknown'},
+  ];
+  const share=s.trip_within_pct;
+  return <div className="overview">
+    <section className="trip-share"><h2>Рейсы в допуске</h2>
+      <div className="share-value">{share==null?'—':fmt(share)}{share!=null&&<span>%</span>}</div>
+      <p>{s.trips_within} из {s.trips} рейсов</p>
+      <div className="tick-track" aria-hidden="true"><i style={{width:(share??0)+'%'}}/></div>
+    </section>
+    <section className="arrival-share"><h2>Прибытия по плану</h2><strong>{s.scheduled.toLocaleString('ru')}</strong>
+      <div className="distribution" aria-hidden="true">{counts.map(c=><i className={c.kind} key={c.kind} style={{flexGrow:c.value}}/>)}</div>
+      <ul>{counts.map(c=><li key={c.kind}><i className={c.kind}/><span>{c.label}</span><b>{c.value}</b></li>)}</ul>
+      <p>В допуске {numeric(s.within_pct,'%')} измеренных прибытий. Окно допуска от −1 до +5 минут.</p>
+    </section>
+  </div>;
 }
 function Ranking({title,groups,onChoose}:{title:string;groups:Group[];onChoose:(id:string)=>void}){
   return <section className="card dash-panel"><h2>{title}</h2><TableShell><table><thead><tr><th scope="col">Название</th><th scope="col">|Δ|, мин</th><th scope="col">В допуске</th><th scope="col">Замеры</th></tr></thead><tbody>{groups.map(g=>{
@@ -73,29 +90,61 @@ export function Dashboard(){
   function chooseStop(value:string){setStop(value);setPage(0);}
   const activeSources=new Set(all.data?.routes.filter(x=>!route||x.id===route).map(x=>x.source));
   const sources=activeSources.has('demo')?(activeSources.size>1?'Выборка включает модельные данные':'Модельные данные'):'Данные из базы';
-  const filterSummary=[month?periodName(month):'Все месяцы',dayNames[dayType],all.data?.routes.find(x=>x.id===route)?.name??'Все маршруты',meta.data?.stops.find(x=>x.id===stop)?.name??'Все остановки',timeLabel(from)+'–'+String(to).padStart(2,'0')+':59'].join(' · ');
-  return <main className="dashboard"><div className="heading"><div><small>Сургут</small><h1>Соблюдение расписания</h1></div>{all.data&&<span className="source">{sources}</span>}</div>
-  <div className="filters dash-filters">
-    <label>Месяц<select value={month} onChange={e=>{setMonth(e.target.value);setPage(0);}}><option value="">Все месяцы</option>{all.data?.months.map(m=><option key={m} value={m}>{periodName(m)}</option>)}</select></label>
-    <label>Дни<select value={dayType} onChange={e=>{setDayType(e.target.value as keyof typeof dayNames);setPage(0);}}>{Object.entries(dayNames).map(([key,name])=><option value={key} key={key}>{name}</option>)}</select></label>
-    <label>Маршрут<select value={route} onChange={e=>chooseRoute(e.target.value)}><option value="">Все маршруты</option>{all.data?.routes.map(v=><option value={v.id} key={v.id}>{v.name}</option>)}</select></label>
-    <label>Остановка<select value={stop} onChange={e=>chooseStop(e.target.value)}><option value="">Все остановки</option>{meta.data?.stops.map(v=><option value={v.id} key={v.id}>{v.name}</option>)}</select></label>
-    <label>С часа<select value={from} onChange={e=>{setFrom(+e.target.value);setPage(0);}}>{hours.map(h=><option key={h} value={h}>{timeLabel(h)}</option>)}</select></label>
-    <label>До часа включительно<select value={to} onChange={e=>{setTo(+e.target.value);setPage(0);}}>{hours.map(h=><option key={h} value={h}>{String(h).padStart(2,'0')}:59</option>)}</select></label>
-  </div>
+  const [expanded,setExpanded]=useState('');
+  const filters=[
+    month && periodName(month),
+    dayType!=='all' && dayNames[dayType],
+    route && (all.data?.routes.find(x=>x.id===route)?.name??route),
+    stop && (meta.data?.stops.find(x=>x.id===stop)?.name??stop),
+    (from!==0||to!==23) && (timeLabel(from)+'–'+String(to).padStart(2,'0')+':59'),
+  ].filter(Boolean);
+  const filterSummary=filters.length?filters.join(' · '):'Весь период';
+  function resetFilters(){
+    setMonth('');setDayType('all');chooseRoute('');setFrom(0);setTo(23);
+  }
+  function detail(id:string,title:string,preview:string,body:ReactNode){
+    const open=expanded===id;
+    return <section className="report-fold">
+      <h2><button type="button" aria-expanded={open} aria-controls={'detail-'+id} onClick={()=>setExpanded(open?'':id)}>
+        <span>{title}</span><small>{preview}</small><i aria-hidden="true">{open?'−':'+'}</i>
+      </button></h2>
+      <div id={'detail-'+id} hidden={!open} className="fold-body">{body}</div>
+    </section>;
+  }
+  return <main className="dashboard"><div className="heading"><div><h1>Соблюдение расписания</h1></div>{all.data&&<span className="source">{sources}</span>}</div>
+  <section className="query-panel" aria-label="Фильтры сводки">
+    <div className="query-main">
+      <label>Период<select value={month} onChange={e=>{setMonth(e.target.value);setPage(0);}}><option value="">Весь период</option>{all.data?.months.map(m=><option key={m} value={m}>{periodName(m)}</option>)}</select></label>
+      <label>Маршрут<select value={route} onChange={e=>chooseRoute(e.target.value)}><option value="">Все маршруты</option>{all.data?.routes.map(v=><option value={v.id} key={v.id}>{v.name}</option>)}</select></label>
+      <div className="day-switch" role="group" aria-label="Тип дня">{Object.entries(dayNames).map(([key,name])=><button type="button" aria-pressed={dayType===key} key={key} onClick={()=>{setDayType(key as keyof typeof dayNames);setPage(0);}}>{name}</button>)}</div>
+    </div>
+    <div className="query-actions"><details className="query-more"><summary>Остановка и часы{(stop||from!==0||to!==23)&&<b> · {[stop && (meta.data?.stops.find(x=>x.id===stop)?.name??stop),(from!==0||to!==23)&& (timeLabel(from)+'–'+String(to).padStart(2,'0')+':59')].filter(Boolean).join(' · ')}</b>}</summary>
+      <div className="query-extra"><label>Остановка<select value={stop} onChange={e=>chooseStop(e.target.value)}><option value="">Все остановки</option>{meta.data?.stops.map(v=><option value={v.id} key={v.id}>{v.name}</option>)}</select></label> <label>С часа<select value={from} onChange={e=>{setFrom(+e.target.value);setPage(0);}}>{hours.map(h=><option key={h} value={h}>{timeLabel(h)}</option>)}</select></label> <label>До часа включительно<select value={to} onChange={e=>{setTo(+e.target.value);setPage(0);}}>{hours.map(h=><option key={h} value={h}>{String(h).padStart(2,'0')}:59</option>)}</select></label></div>
+    </details>{filters.length>0&&<button className="query-reset" onClick={resetFilters}>Сбросить всё</button>}{r&&<div className="export-tools" aria-label="Экспорт отчёта"><a href={'/api/punctuality/export?'+params+'&format=csv'} download>CSV ↓</a><a href={'/api/punctuality/export?'+params+'&format=xlsx'} download>XLSX ↓</a><button onClick={()=>window.print()}>Печать</button></div>}</div>
+    <p className="print-filter">{filterSummary}</p>
+  </section>
   {all.error&&<ErrorBox label={all.error} retry={all.retry}/>}
   {route&&options.error&&<ErrorBox label={options.error} retry={options.retry}/>}
   {report.error&&<ErrorBox label={report.error} retry={report.retry}/>}
   {!r&&!report.error&&!all.error&&<p role="status">Загрузка отчёта…</p>}
   {r&&s&&<>
-    <div className="report-tools"><p>{filterSummary}</p><div><a href={'/api/punctuality/export?'+params+'&format=csv'} download>CSV</a><a href={'/api/punctuality/export?'+params+'&format=xlsx'} download>XLSX</a><button onClick={()=>window.print()}>Печать отчёта</button></div></div>
-    <div className="kpi-grid"><Kpi label="Рейсы в допуске" value={numeric(s.trip_within_pct,'%')} detail={s.trips_within+' из '+s.trips+' рейсов'}/><Kpi label="Средняя задержка" value={numeric(s.avg_delay,' мин')} detail="По наблюдаемым прибытиям"/><Kpi label="Медианная задержка" value={numeric(s.median_delay,' мин')} detail="По наблюдаемым прибытиям"/><Kpi label="Выпавшие рейсы" value={numeric(s.dropped_trips)} detail="Подтверждённые отмены"/></div>
-    <p className="coverage">Прибытий по плану: {s.scheduled}. Наблюдений: {s.count}. В допуске: {numeric(s.within_pct,'%')}. Допуск: от −1 до +5 минут включительно.</p>
-    <section className="card dash-panel"><h2>Динамика по месяцам</h2><p>Доля рейсов в допуске за выбранный период</p><div className="trend">{r.monthly.map(m=><div key={m.month}><b>{periodName(m.month)}</b><i><i style={{width:(m.trip_within_pct??0)+'%'}}/></i><strong>{numeric(m.trip_within_pct,'%')}</strong><small>{m.trips} рейсов</small></div>)}</div>{!r.monthly.length&&<p>Нет данных за выбранный период.</p>}</section>
-    <div className="rank-top"><h2>Рейтинг отклонений</h2><label>Показать строк<select value={top} onChange={e=>{setTop(+e.target.value);setPage(0);}}>{[5,10,20,50].map(n=><option key={n}>{n}</option>)}</select></label></div>
+    <Overview summary={s}/>
+    <div className="quick-metrics"><span>Средняя задержка <b>{numeric(s.avg_delay,' мин')}</b></span><span>Подтверждённые отмены <b>{numeric(s.dropped_trips)}</b></span></div>
+    <div className="report-folds">
+    {detail('trend','Динамика по месяцам','Месяцев: '+r.monthly.length,<>
+    <p>Медианная задержка за выборку <b>{numeric(s.median_delay,' мин')}</b></p>
+    <section className="card dash-panel"><p>Доля рейсов в допуске за выбранный период</p><div className="trend">{r.monthly.map(m=><div key={m.month}><b>{periodName(m.month)}</b><i><i style={{width:(m.trip_within_pct??0)+'%'}}/></i><strong>{numeric(m.trip_within_pct,'%')}</strong><small>{m.trips} рейсов</small></div>)}</div>{!r.monthly.length&&<p>Нет данных за выбранный период.</p>}</section>
+    </>)}
+    {detail('ranking','Где больше отклонений',r.top_stops.length?r.top_stops[0].name+' · '+numeric(r.top_stops[0].avg_abs_delta,' мин'):'Нет наблюдений',<>
+    <div className="rank-top"><label>Показать строк<select value={top} onChange={e=>{setTop(+e.target.value);setPage(0);}}>{[5,10,20,50].map(n=><option key={n}>{n}</option>)}</select></label></div>
     <div className="rank-grid"><Ranking title="Худшие остановки" groups={r.top_stops} onChoose={chooseStop}/><Ranking title="Худшие маршруты" groups={r.top_routes} onChoose={chooseRoute}/></div>
+    </>)}
+    {detail('hours','По часам',timeLabel(from)+'–'+String(to).padStart(2,'0')+':59',<>
     <Matrix label="Часы суток × остановки" groups={r.stop_hour} from={from} to={to} by="stop_id"/><Matrix label="Часы суток × маршруты" groups={r.route_hour} from={from} to={to} by="route_id"/>
-    <CallsTable report={r} page={page} pages={Math.ceil(r.total_rows/pageSize)} sort={sort} toggle={()=>{setSort(sort==='abs_desc'?'abs_asc':'abs_desc');setPage(0);}} change={setPage}/>
+    </>)}
+    {detail('calls','План и факт прибытий','Записей: '+r.total_rows,
+    <CallsTable report={r} page={page} pages={Math.ceil(r.total_rows/pageSize)} sort={sort} toggle={()=>{setSort(sort==='abs_desc'?'abs_asc':'abs_desc');setPage(0);}} change={setPage}/>)}
+    </div>
   </>}</main>;
 }
 
