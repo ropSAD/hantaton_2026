@@ -95,15 +95,17 @@ def read_operations(folder, route, stops, sequence, trips):
         key=trip_key(dict(row,trip=bridges[external]))
         gps.setdefault(key,[]).append((instant(row["observed_at"]),position(row)))
     estimates={}
+    quality={}
     for key,signals in gps.items():
         way=key[1]
         targets=[stops[sequence[way,seq]][1:] for seq in sorted(seq for w,seq in sequence if w==way)]
-        for seq,stamp in extract_arrivals(signals,targets).items():
+        usable, quality[key] = inspect_signals(signals,targets)
+        for seq,stamp in extract_arrivals(usable,targets).items():
             if seq in trips[key] and trips[key][seq][1] is None:
                 trips[key][seq]=trips[key][seq][0],stamp
                 estimates[key,seq]=True
     return dict(calendars=calendars,exceptions=exceptions,bridges=bridges,flagged=flagged,
-                versions=versions,forecasts=forecasts,estimates=estimates)
+                versions=versions,forecasts=forecasts,estimates=estimates,quality=quality)
 
 
 def save_calls(cur, route, trips, ops):
@@ -123,6 +125,10 @@ def save_calls(cur, route, trips, ops):
         day,way,trip=key
         cur.execute("DELETE FROM stop_calls WHERE route_id=%s AND direction=%s AND service_date=%s AND trip=%s",
                     (rid,way,day,trip))
+        cur.execute("DELETE FROM gps_quality WHERE route_id=%s AND direction=%s AND service_date=%s AND trip=%s",
+                    (rid,way,day,trip))
+        cur.executemany("INSERT INTO gps_quality VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                        [(rid,way,day,trip,*flag) for flag in ops.get("quality",{}).get(key,[])])
         last_delay = None
         now = datetime.now(timezone.utc)
         for seq,(plan,actual) in sorted(observations.items()):
@@ -142,4 +148,73 @@ def save_calls(cur, route, trips, ops):
             calls.append((rid,way,day,trip,seq,plan,actual,forecast,ops.get("versions",{}).get(key),status,source))
     cur.executemany("""INSERT INTO stop_calls(route_id,direction,service_date,trip,seq,
         planned_at,actual_at,forecast_at,version,status,source) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",calls)
+
+def normalize_package_ids(folder, route, stops, sequence):
+    """Translate supplier route/stop keys only when a package declares a namespace."""
+    from import_data import rows
+    if not (folder/"identifier_source.csv").exists():
+        return stops, sequence
+    declaration = list(rows(folder, "identifier_source", "source"))
+    if len(declaration) != 1 or not declaration[0]["source"]:
+        raise ValueError("Expected one identifier source")
+    namespace = declaration[0]["source"]
+    mapping = {(r["kind"], r["external_id"]): r["internal_id"]
+               for r in rows(folder,"identifiers","source kind external_id internal_id")
+               if r["source"] == namespace}
+    def to_internal(kind, external):
+        try:
+            return mapping[kind, external]
+        except KeyError:
+            raise ValueError(f"Missing {kind} mapping for {namespace}/{external}") from None
+    route["id"] = to_internal("route",route["id"])
+    converted = {}
+    for original,stop in stops.items():
+        canonical = to_internal("stop",original)
+        if canonical in converted and converted[canonical]!=stop:
+            raise ValueError("Conflicting locations mapped to one stop")
+        converted[canonical]=stop
+    return converted,{key:to_internal("stop", stop_id) for key,stop_id in sequence.items()}
+
+
+def line_distance_metres(coords, targets):
+    """Distance to the stop-to-stop polyline, locally projected near the received position."""
+    lng, lat = coords
+    k = 111320 * cos(radians(lat))
+    points = [((lon-lng)*k,(y-lat)*111320) for lon,y in targets]
+    best = float("inf")
+    for (ax,ay),(bx,by) in zip(points,points[1:]):
+        dx,dy=bx-ax,by-ay
+        length2=dx*dx+dy*dy
+        t=max(0,min(1,-(ax*dx+ay*dy)/length2)) if length2 else 0
+        best=min(best,((ax+t*dx)**2+(ay+t*dy)**2)**0.5)
+    return best
+
+
+def inspect_signals(points,targets):
+    """Split gaps at 3 min and report frozen/off-line samples separately from missing service."""
+    flags=[]
+    usable=[]
+    last=None
+    anchor=None
+    for stamp,coords in sorted(points):
+        if last and last[0]==stamp:
+            if last[1]!=coords:
+                raise ValueError("Conflicting positions at one timestamp")
+            continue
+        if last and (stamp-last[0]).total_seconds()>180:
+            flags.append((stamp,"gap",f"{int((stamp-last[0]).total_seconds())} s without a signal"))
+            anchor=None
+        if anchor is None or distance_metres(coords,anchor[1])>15:
+            anchor=stamp,coords
+        frozen=(stamp-anchor[0]).total_seconds()>=300
+        if frozen:
+            flags.append((stamp,"stuck","within 15 m for at least 300 s"))
+        distance=line_distance_metres(coords,targets)
+        outside=distance>250
+        if outside:
+            flags.append((stamp,"off_route",f"{round(distance)} m from reference polyline"))
+        if not frozen and not outside:
+            usable.append((stamp,coords))
+        last=stamp,coords
+    return usable,flags
 

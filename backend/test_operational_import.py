@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from import_data import read_package
-from operational import extract_arrivals
+from operational import extract_arrivals, inspect_signals
 
 
 class OperationalTests(unittest.TestCase):
@@ -52,3 +52,23 @@ class OperationalTests(unittest.TestCase):
         package=read_package(self.folder)
         self.assertEqual(len(package[4]),200)
         self.assertEqual(len(package[6]["estimates"]),1)
+
+    def test_gap_off_route_and_frozen(self):
+        t=datetime.now(timezone.utc)
+        points=[(t+timedelta(seconds=60*i),(70,60)) for i in range(7)]
+        points.append((t+timedelta(seconds=650),(72,63)))
+        usable, flags = inspect_signals(points,[(70,60),(70,60.002)])
+        self.assertEqual({flag for _,flag,_ in flags},{"stuck","gap","off_route"})
+        self.assertEqual(len(usable),5)
+
+    def test_normalize_route_and_stop_ids_on_input(self):
+        (self.folder/"identifier_source.csv").write_text("source\nexample\n")
+        with (self.folder/"identifiers.csv").open("a",newline="") as stream:
+            w=csv.writer(stream)
+            w.writerow(["example","route","S12","new-route"])
+            for i in range(6):
+                w.writerow(["example","stop",f"demo-stop-{i}",f"canonical-{i}"])
+        route,stops,sequence,trips,passages,vehicles,ops=read_package(self.folder)
+        self.assertEqual(route["id"],"new-route")
+        self.assertEqual(sequence[0,0],"canonical-0")
+        self.assertTrue(all(p[0]=="new-route" for p in passages))

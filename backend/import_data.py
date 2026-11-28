@@ -70,6 +70,9 @@ def read_package(folder):
         if len(indices) < 2 or indices != list(range(len(indices))):
             raise ValueError(f"Expected contiguous stop sequence from zero for direction {way}")
 
+    from operational import normalize_package_ids
+    stops, sequence = normalize_package_ids(folder, route, stops, sequence)
+    route_id = route["id"]
     trips = {}
     for row in rows(folder, "arrivals", "service_date direction trip seq planned_at actual_at"):
         day = date.fromisoformat(row["service_date"])
@@ -166,6 +169,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 

@@ -19,3 +19,8 @@ CREATE TABLE IF NOT EXISTS stop_calls (
  FOREIGN KEY(route_id,direction,seq) REFERENCES route_stops, FOREIGN KEY(route_id,version) REFERENCES schedule_versions
 );
 CREATE INDEX IF NOT EXISTS stop_calls_period ON stop_calls(route_id,service_date,direction,planned_at);
+CREATE TABLE IF NOT EXISTS gps_quality (
+ route_id text NOT NULL REFERENCES routes, direction smallint NOT NULL, service_date date NOT NULL,
+ trip text NOT NULL, observed_at timestamptz NOT NULL, flag text NOT NULL CHECK(flag IN ('gap','stuck','off_route')),
+ details text NOT NULL, PRIMARY KEY(route_id,direction,service_date,trip,observed_at,flag)
+);
