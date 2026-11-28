@@ -1,6 +1,7 @@
 import {useEffect,useMemo,useState, type ReactNode} from 'react';
 import {fmt,type Catalog,type Settings} from './types';
 import {useApi} from './useApi';
+import {WeeklyMatrix} from './WeeklyMatrix';
 import {Distribution,LiveStrip,LossRanking,StopAnalytics,Timeline,VehicleAnalytics} from './Panels';
 
 
@@ -146,7 +147,7 @@ export function Dashboard({query,onMap}:{query:string;onMap:(q:string)=>void}){
   function preset(make:()=>[string,string]){const [a,b]=make();setMonth('');setStart(a);setEnd(b);setPage(0);}
   const companies=[...new Set(catalog?.routes.map(r=>r.company).filter(Boolean) as string[])].sort();
   function chooseStop(value:string){setStop(value);setPage(0);}
-  const [expanded,setExpanded]=useState('timeline');
+  const [expanded,setExpanded]=useState('week');
   const directions=catalog?.routes.find(x=>x.id===route)?.directions??[];
   const filters=[
     month && periodName(month),
@@ -214,7 +215,9 @@ export function Dashboard({query,onMap}:{query:string;onMap:(q:string)=>void}){
     <div className="rank-top"><label>Показать строк<select value={top} onChange={e=>{setTop(+e.target.value);setPage(0);}}>{[5,10,20,50].map(n=><option key={n}>{n}</option>)}</select></label></div>
     <div className="rank-grid"><Ranking title="Худшие остановки" groups={r.top_stops} onChoose={chooseStop} onMap={id=>onMap('stop='+encodeURIComponent(id))}/><Ranking title="Худшие маршруты" groups={r.top_routes} onChoose={chooseRoute} onMap={id=>onMap('routes='+encodeURIComponent(id))}/></div>
     </>)}
-    {detail('hours','Тепловые матрицы',timeLabel(from)+'–'+String(to).padStart(2,'0')+':59',<>
+    <WeeklyMatrix key={params.get('start')+' / '+params.get('end')} query={params.toString()} today={localDay()}
+      settings={settings} open={expanded==='week'} toggle={()=>setExpanded(expanded==='week'?'':'week')}/>
+    {detail('hours','Почасовые матрицы',timeLabel(from)+'–'+String(to).padStart(2,'0')+':59',<>
     <div className="seg" role="radiogroup" aria-label="Метрика матриц">{matrixMetrics.map(([k,n])=><button key={k} role="radio" aria-checked={metric===k} onClick={()=>setMetric(k)}>{n}</button>)}</div>
     <Matrix label="Часы суток × остановки" groups={r.stop_hour} from={from} to={to} by="stop_id" metric={metric} onCell={(id,h)=>{chooseStop(id);setFrom(h);setTo(h);}}/>
     <Matrix label="Часы суток × маршруты" groups={r.route_hour} from={from} to={to} by="route_id" metric={metric} onCell={(id,h)=>{chooseRoute(id);setFrom(h);setTo(h);}}/>

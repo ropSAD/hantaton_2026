@@ -10,6 +10,7 @@ Methodology (shown in the UI):
   api_error (most vehicle polls of that hour failed) — missing data is never shown as zero delay.
 """
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -130,6 +131,21 @@ def analytics_router(database):
                              polls_ok=poll.get("ok", 0), polls_failed=poll.get("failed", 0)))
             hour += timedelta(hours=1)
         return dict(hours=label_hours(rows))
+
+    @router.get("/weekly-matrix")
+    def weekly_matrix(entity: Literal["route", "stop"], f: Filters = Depends()):
+        start, end = f.params["start"], f.params["end"]
+        if not start or not end or (end - start).days >= 7:
+            raise HTTPException(422, "Выберите период от одного до семи дней")
+        # The dimension comes from the two allowed enum values. Dates and filters stay bound.
+        with database() as conn:
+            return conn.execute(f"""
+                SELECT {entity}_id AS id, {entity}_name AS name, service_date AS day,
+                       count(delta) AS observations,
+                       percentile_cont(0.5) WITHIN GROUP (ORDER BY delta) AS seconds
+                FROM ({f.base()}) calls WHERE status <> 'duplicate'
+                GROUP BY 1, 2, 3 ORDER BY 2, 1, 3
+            """, f.params).fetchall()
 
     @router.get("/distribution")
     def distribution(f: Filters = Depends()):
