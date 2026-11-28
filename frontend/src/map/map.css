@@ -220,6 +220,9 @@ header nav button span {margin-right:6px}
 .tabs {width:100%}.tabs button {flex:1}
 .card-grid label input[type=date],.card-grid select {height:38px;border:1px solid var(--rule);border-radius:8px;padding:0 8px;font:inherit;background:#fff}
 tr.past td {color:#8a94a3}
+.stop-times time {font-variant-numeric:tabular-nums;white-space:nowrap}
+.stop-times .next-time {display:inline-block;padding:2px 7px;border-radius:5px;background:#dcf4e7;color:#174d38;font-weight:700}
+.stop-next {margin:0;font-size:0.95rem}
 .conn {margin-left:auto;display:flex;align-items:center;gap:7px;font-size:13px;color:#c4ceda;white-space:nowrap}
 .conn i {width:9px;height:9px;border-radius:50%;background:#8a94a3}
 .conn.ok i {background:#3bb34a;box-shadow:0 0 0 3px rgba(59,179,74,.25)}.conn.stale i {background:#ffcc00}.conn.off i {background:#e53935}

@@ -261,7 +261,7 @@ def live_router(database):
 
     @router.get("/live/stop/{stop_id}/schedule")
     def stop_schedule(stop_id: str, day: date | None = None, route_id: str | None = None):
-        """Collected plan, published municipal departures and provider fallback for uncovered routes."""
+        """Collected plan, current provider schedule and published municipal departures."""
         from municipal_timetable import departures, timetable
         from schedules import ScheduleLoader, parse_time, service_day
         from smarttransport import ProviderError
@@ -270,7 +270,7 @@ def live_router(database):
             stop = conn.execute("SELECT id, external_id FROM stops WHERE id=%s", (stop_id,)).fetchone()
             if not stop:
                 raise HTTPException(404, "Остановка не найдена")
-            routes = conn.execute("""SELECT DISTINCT r.id, r.external_id, r.number FROM route_stops rs JOIN routes r ON r.id=rs.route_id
+            routes = conn.execute("""SELECT DISTINCT r.id, r.external_id, r.number, r.route_type FROM route_stops rs JOIN routes r ON r.id=rs.route_id
                 WHERE rs.stop_id=%s AND r.external_id IS NOT NULL ORDER BY r.number""", (stop_id,)).fetchall()
             rows = conn.execute("""SELECT c.route_id, r.number, c.trip, c.planned_at, c.actual_at, c.status,
                     extract(epoch FROM c.actual_at-c.planned_at)::int AS delay
@@ -282,20 +282,13 @@ def live_router(database):
         sources = {"collected"} if rows else set()
         covered = {row["route_id"] for row in rows}
         remaining = [r for r in routes if r["id"] not in covered and (not route_id or r["id"] == route_id)]
-        municipal = departures(stop_id, remaining, day, holiday is not None)
-        rows.extend(municipal)
-        if municipal:
-            sources.add("municipal")
-        covered.update(row["route_id"] for row in municipal)
         schedule_error = None
         if stop["external_id"]:
             for r in remaining:
-                if r["id"] in covered:
-                    continue
-
                 def load():
                     loader = ScheduleLoader(client(), sleep=lambda s: None)
-                    return loader.fetch(int(stop["external_id"]), int(r["external_id"]), day)
+                    return loader.fetch(int(stop["external_id"]), int(r["external_id"]), day,
+                                        number=r["number"], route_type=r["route_type"])
 
                 try:
                     items = schedule_cache.get((stop_id, r["id"], day), load)
@@ -306,8 +299,14 @@ def live_router(database):
                     planned = parse_time(item.get("time"), day)
                     if planned:
                         rows.append(dict(route_id=r["id"], number=r["number"], trip=None, planned_at=planned,
-                                         actual_at=None, status="planned", delay=None))
+                                         actual_at=None, status="planned", delay=None,
+                                         destination=(item.get("lastStation") or {}).get("name")))
                         sources.add("api")
+                        covered.add(r["id"])
+        municipal = departures(stop_id, [r for r in remaining if r["id"] not in covered], day, holiday is not None)
+        rows.extend(municipal)
+        if municipal:
+            sources.add("municipal")
         kind = "праздник" if holiday else "будний день" if day.isoweekday() <= 5 else "выходной"
         source = "mixed" if len(sources) > 1 else next(iter(sources), "api")
         return dict(day=day.isoformat(), day_kind=kind, holiday=holiday["name"] if holiday else None,
@@ -318,6 +317,7 @@ def live_router(database):
     def stop(stop_id: str):
         now = datetime.now(timezone.utc)
         from schedules import service_day
+        from stop_eta import estimates
         day = service_day(now)
         with database() as conn:
             info = conn.execute("SELECT id, name, description, external_id, geom[0] AS lon, geom[1] AS lat FROM stops WHERE id=%s",
@@ -344,25 +344,42 @@ def live_router(database):
             for device, trip in conn.execute("""SELECT DISTINCT ON (vehicle) vehicle, trip FROM stop_calls
                     WHERE vehicle IS NOT NULL AND service_date=%s ORDER BY vehicle, actual_at DESC""", (day,)):
                 trips[device] = trip
-        problem, raw = None, []
+        problem, raw, measured_at = None, [], now
         if info["external_id"]:
             try:
-                raw = forecasts.get(("stop", stop_id), lambda: upstream("getStationForecasts.php", {"sid": int(info["external_id"])}))
+                def load_forecasts():
+                    received = upstream("getStationForecasts.php", {"sid": int(info["external_id"])})
+                    return datetime.now(timezone.utc), received
+
+                measured_at, raw = forecasts.get(("stop", stop_id), load_forecasts)
             except HTTPException as error:
                 problem = error.detail
         plan_by = {(s["route_id"], s["trip"]): s for s in schedule}
         arrivals = []
         for item in raw:
             try:
-                eta = now + timedelta(seconds=int(item["arrivalTimeInSec"]))
-            except (KeyError, TypeError, ValueError):
+                eta = measured_at + timedelta(seconds=int(item["arrivalTimeInSec"]))
+                route_id = f"ST-{config.REGION}-{int(item['routeId'])}" if item.get("routeId") else None
+            except (KeyError, OverflowError, TypeError, ValueError):
                 continue
-            route_id = f"ST-{config.REGION}-{int(item['routeId'])}" if item.get("routeId") else None
+            if eta < now - timedelta(seconds=15):
+                continue
             plan = plan_by.get((route_id, trips.get(str(item.get("deviceCode")))))
             arrivals.append(dict(route_id=route_id, route_number=item.get("routeNumber") or item.get("routeShortName"),
                                  where=item.get("whereGo"), device=item.get("deviceCode"), forecast_at=eta.isoformat(),
                                  at_terminal=item.get("typeId") == 2, planned_at=plan["planned_at"].isoformat() if plan else None,
-                                 forecast_delay=int((eta - plan["planned_at"]).total_seconds()) if plan else None))
+                                 forecast_delay=int((eta - plan["planned_at"]).total_seconds()) if plan else None,
+                                 source="provider"))
+        if not arrivals and info["lon"] is not None and info["lat"] is not None:
+            with database() as conn:
+                active = conn.execute("""SELECT v.device, v.route_id, coalesce(v.route_number, r.number) AS number,
+                    v.lon, v.lat, v.speed, v.heading, sr.name AS direction_name, sr.geometry
+                    FROM vehicles_live v JOIN subroutes sr USING(route_id,direction) JOIN routes r ON r.id=v.route_id
+                    WHERE v.nav_time BETWEEN %s AND %s AND NOT v.big_jump
+                    AND EXISTS (SELECT 1 FROM route_stops rs
+                        WHERE rs.stop_id=%s AND rs.route_id=v.route_id AND rs.direction=v.direction)
+                    """, (now - timedelta(seconds=60), now + timedelta(seconds=10), stop_id)).fetchall()
+            arrivals = estimates(active, (info["lon"], info["lat"]), now)
         arrivals.sort(key=lambda a: a["forecast_at"])
         return dict(stop=info, routes=routes, forecasts=arrivals, forecast_error=problem, schedule=schedule,
                     history=history, service_date=day.isoformat())

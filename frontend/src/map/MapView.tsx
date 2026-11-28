@@ -109,8 +109,13 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
       map.addLayer({id:'losses-casing',type:'line',source:'losses',layout:{'line-cap':'round','line-join':'round','line-sort-key':['get','rank']},paint:{'line-color':'#fff','line-width':['interpolate',['linear'],['zoom'],10,3,16,9],'line-offset':offset}});
       map.addLayer({id:'losses',type:'line',source:'losses',layout:{'line-cap':'round','line-join':'round','line-sort-key':['get','rank']},paint:{'line-color':['get','color'],'line-width':['interpolate',['linear'],['zoom'],10,1.8,16,6],'line-offset':offset}});
       map.addLayer({id:'loss-labels',type:'symbol',source:'loss-labels',minzoom:12,layout:{'icon-image':['get','icon'],'icon-allow-overlap':false,'icon-padding':3,'symbol-sort-key':['get','rank']}});
-      map.addLayer({id:'stops',type:'circle',source:'stops',filter:['any',['==',['get','sel'],1],['>=',['zoom'],14]],
-        paint:{'circle-radius':['interpolate',['linear'],['zoom'],12,3,17,7],'circle-color':'#fff','circle-stroke-color':['case',['==',['get','sel'],1],'#2f5bd3','#4f5b69'],'circle-stroke-width':2}});
+      map.addLayer({id:'stops',type:'circle',source:'stops',filter:['any',['==',['get','sel'],1],['>=',['zoom'],12]],
+        layout:{'circle-sort-key':['get','sel']},
+        paint:{
+          'circle-radius':['interpolate',['linear'],['zoom'],12,['case',['==',['get','sel'],1],4,2.5],14,['case',['==',['get','sel'],1],6,5],17,8],
+          'circle-color':['case',['==',['get','sel'],1],'#2046aa','#536783'],
+          'circle-stroke-color':'#fff','circle-stroke-width':1.5,
+        }});
       const size:maplibregl.ExpressionSpecification=['interpolate',['linear'],['zoom'],10,0.7,15,1];
       map.addLayer({id:'veh-drop',type:'symbol',source:'vehicles',layout:{'icon-image':['get','drop'],'icon-rotate':['get','heading'],'icon-rotation-alignment':'map','icon-allow-overlap':true,'icon-ignore-placement':true,'icon-size':size,'symbol-sort-key':['get','rank']}});
       map.addLayer({id:'veh-label',type:'symbol',source:'vehicles',layout:{'icon-image':['get','label'],'icon-allow-overlap':true,'icon-ignore-placement':true,'icon-size':size,'symbol-sort-key':['get','rank']}});

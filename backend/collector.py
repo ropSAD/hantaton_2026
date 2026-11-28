@@ -115,6 +115,8 @@ def main():
         log.info("schedule %s", result)
         if not result["calls"]:
             raise ProviderError(f"no planned calls built: {result}")
+        if result["failed"]:
+            raise ProviderError(f"part of the timetable could not be loaded: {result}")
         schedule_day = day
         return result["calls"]
 
