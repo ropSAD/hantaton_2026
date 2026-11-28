@@ -4,8 +4,8 @@ from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 
 def migrate(connection):
-    path = Path(__file__).with_name("operational.sql")
-    connection.execute(path.read_text(encoding="utf-8-sig"))
+    for name in ("operational.sql", "realtime.sql"):
+        connection.execute(Path(__file__).with_name(name).read_text(encoding="utf-8-sig"))
 
 
 def distance_metres(a, b):

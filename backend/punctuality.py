@@ -8,18 +8,21 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
+import config
+
 
 class Filters:
     def __init__(self, start: date | None = None, end: date | None = None,
-                 route_id: str | None = None, direction: int | None = Query(None, ge=0, le=1),
-                 stop_id: str | None = None, day_type: Literal["all", "workday", "weekend"] = "all",
+                 route_id: str | None = None, direction: int | None = Query(None, ge=0, le=99),
+                 vehicle: str | None = None, company: str | None = None,
+                 stop_id: str | None = None, day_type: Literal["all", "workday", "weekend", "holiday"] = "all",
                  hour_from: int = Query(0, ge=0, le=23), hour_to: int = Query(23, ge=0, le=23),
-                 early_seconds: int = Query(60, ge=0, le=86400),
-                 late_seconds: int = Query(300, ge=0, le=86400),
+                 early_seconds: int = Query(config.EARLY_SECONDS, ge=0, le=86400),
+                 late_seconds: int = Query(config.ON_TIME_SECONDS, ge=0, le=86400),
                  sort: Literal["abs_desc", "abs_asc"] = "abs_desc"):
         if start and end and start > end:
             raise HTTPException(422, "Дата начала позже даты окончания")
-        self.params = dict(start=start, end=end, route_id=route_id, direction=direction,
+        self.params = dict(start=start, end=end, route_id=route_id, direction=direction, vehicle=vehicle, company=company,
                            stop_id=stop_id, day_type=day_type, hour_from=hour_from, hour_to=hour_to,
                            early_seconds=early_seconds, late_seconds=late_seconds)
         self.sort = sort
@@ -29,14 +32,18 @@ class Filters:
         for name, expression in (
             ("start", "c.service_date >= %(start)s"), ("end", "c.service_date <= %(end)s"),
             ("route_id", "c.route_id = %(route_id)s"), ("direction", "c.direction = %(direction)s"),
-            ("stop_id", "s.id = %(stop_id)s"),
+            ("stop_id", "s.id = %(stop_id)s"), ("vehicle", "c.vehicle = %(vehicle)s"),
+            ("company", "r.company = %(company)s"),
         ):
             if self.params[name] is not None:
                 filters.append(expression)
+        holiday = "EXISTS (SELECT 1 FROM holidays h WHERE h.day=c.service_date)"
         if self.params["day_type"] == "workday":
-            filters.append("extract(isodow FROM c.service_date) <= 5")
+            filters.append(f"extract(isodow FROM c.service_date) <= 5 AND NOT {holiday}")
         if self.params["day_type"] == "weekend":
-            filters.append("extract(isodow FROM c.service_date) >= 6")
+            filters.append(f"extract(isodow FROM c.service_date) >= 6 AND NOT {holiday}")
+        if self.params["day_type"] == "holiday":
+            filters.append(holiday)
         hour = "extract(hour FROM c.planned_at AT TIME ZONE 'Asia/Yekaterinburg')::int"
         if self.params["hour_from"] <= self.params["hour_to"]:
             filters.append(f"{hour} BETWEEN %(hour_from)s AND %(hour_to)s")
@@ -46,7 +53,7 @@ class Filters:
         return f"""
             SELECT c.route_id, r.name AS route_name, c.direction, c.service_date, c.trip,
                    c.seq, s.id AS stop_id, s.name AS stop_name, c.status, c.source,
-                   c.planned_at,c.actual_at,c.forecast_at,{hour} AS hour,
+                   c.planned_at,c.actual_at,c.forecast_at,{hour} AS hour,c.vehicle,
                    to_char(c.service_date,'YYYY-MM') AS month,
                    CASE WHEN c.status IN ('observed','early') THEN
                        extract(epoch FROM c.actual_at - c.planned_at)::float8 END AS delta
@@ -70,25 +77,40 @@ def grouped(conn, f, dimensions=(), top_n=None):
           SELECT *, delta BETWEEN -%(early_seconds)s AND %(late_seconds)s AS ok
           FROM base WHERE status <> 'duplicate'
         ), trips AS (
+          -- Trip punctuality is judged at the terminal: the last observed stop must be one of the last
+          -- three of the trip, otherwise the trip is not assessed (its denominator is separate).
           SELECT *, row_number() OVER (PARTITION BY {trip_partition} ORDER BY seq) AS n,
-              bool_and(coalesce(ok,false)) OVER (PARTITION BY {trip_partition}) AS trip_ok,
+              max(seq) OVER (PARTITION BY {trip_partition}) AS last_seq,
+              max(seq) FILTER (WHERE delta IS NOT NULL) OVER (PARTITION BY {trip_partition}) AS last_obs_seq,
+              first_value(delta) OVER (PARTITION BY {trip_partition} ORDER BY delta IS NULL, seq DESC) AS final_delta,
               bool_and(status='cancelled') OVER (PARTITION BY {trip_partition}) AS cancelled,
-              bool_and(delta IS NOT NULL OR status='cancelled') OVER (PARTITION BY {trip_partition}) AS assessed
+              -- Planned in the past and not a single stop reached: possibly not operated (GPS gap is possible).
+              bool_and(status='missing') OVER (PARTITION BY {trip_partition}) AS unobserved
           FROM tagged
+        ), judged AS (
+          SELECT *, coalesce(last_obs_seq >= last_seq - 2, false) AS assessed FROM trips
         )
         SELECT {prefix}count(delta) AS count, count(*) AS scheduled,
                count(*) FILTER (WHERE ok) AS within,
                100.0::float8 * count(*) FILTER (WHERE ok) / nullif(count(delta),0) AS within_pct,
                avg(greatest(0,delta)) FILTER (WHERE delta IS NOT NULL) / 60 AS avg_delay,
+               avg(delta) / 60 AS avg_signed,
+               avg(delta) FILTER (WHERE delta > %(late_seconds)s) / 60 AS avg_late,
+               count(*) FILTER (WHERE delta > %(late_seconds)s) AS late_count,
+               count(*) FILTER (WHERE delta < -%(early_seconds)s) AS early_count,
                percentile_cont(0.5) WITHIN GROUP (ORDER BY greatest(0,delta))
                    FILTER (WHERE delta IS NOT NULL) / 60 AS median_delay,
                avg(abs(delta)) / 60 AS avg_abs_delta,
+               count(*) FILTER (WHERE n=1) AS planned_trips,
                count(*) FILTER (WHERE n=1 AND assessed) AS trips,
-               count(*) FILTER (WHERE n=1 AND trip_ok) AS trips_within,
-               100.0::float8 * count(*) FILTER (WHERE n=1 AND trip_ok)
+               count(*) FILTER (WHERE n=1 AND assessed AND final_delta BETWEEN -%(early_seconds)s AND %(late_seconds)s) AS trips_within,
+               count(*) FILTER (WHERE n=1 AND assessed AND final_delta > %(late_seconds)s) AS late_trips,
+               count(*) FILTER (WHERE n=1 AND assessed AND final_delta < -%(early_seconds)s) AS early_trips,
+               100.0::float8 * count(*) FILTER (WHERE n=1 AND assessed AND final_delta BETWEEN -%(early_seconds)s AND %(late_seconds)s)
                    / nullif(count(*) FILTER (WHERE n=1 AND assessed),0) AS trip_within_pct,
-               count(*) FILTER (WHERE n=1 AND cancelled) AS dropped_trips
-        FROM trips {by} {order} {limit}
+               count(*) FILTER (WHERE n=1 AND cancelled) AS dropped_trips,
+               count(*) FILTER (WHERE n=1 AND unobserved AND NOT cancelled) AS possible_dropped
+        FROM judged {by} {order} {limit}
     """
     # A group with no observed calls cannot rank as a worst location.
     if top_n:
@@ -104,7 +126,7 @@ def grouped(conn, f, dimensions=(), top_n=None):
 def detail_sql(f):
     ordering = "DESC" if f.sort == "abs_desc" else "ASC"
     return f"""WITH base AS ({f.base()})
-            SELECT route_id,route_name,stop_id,stop_name,trip,direction,service_date,
+            SELECT route_id,route_name,stop_id,stop_name,trip,direction,service_date,vehicle,
                    seq,planned_at,actual_at,forecast_at,status,source,delta / 60 AS delta_minutes
             FROM base ORDER BY abs(delta) {ordering} NULLS LAST,
                                service_date DESC,route_id,direction,trip,seq"""
@@ -115,7 +137,7 @@ EXPORT_COLUMNS = {
     "stop_id": "ID остановки", "stop_name": "Остановка", "trip": "Рейс",
     "service_date": "Дата движения", "planned_at": "План (ISO 8601)", "actual_at": "Факт (ISO 8601)",
     "forecast_at": "Прогноз (ISO 8601)", "delta_minutes": "Дельта, мин",
-    "status": "Статус", "source": "Источник"
+    "status": "Статус", "source": "Источник", "vehicle": "Устройство"
 }
 
 
@@ -196,6 +218,26 @@ def report_router(database):
                         top_stops=grouped(conn,f,("stop_id","stop_name"),top_n),
                         stop_hour=grouped(conn,f,("stop_id","stop_name","hour")),
                         route_hour=grouped(conn,f,("route_id","route_name","hour")))
+
+    @router.get("/quality")
+    def quality(f: Filters = Depends()):
+        """Defective data: GPS gaps, frozen points, off-route vehicles, duplicate runs, schedule changes."""
+        p = f.params
+        cond = ["(%(start)s::date IS NULL OR q.service_date >= %(start)s)",
+                "(%(end)s::date IS NULL OR q.service_date <= %(end)s)",
+                "(%(route_id)s::text IS NULL OR q.route_id = %(route_id)s)",
+                "(%(direction)s::int IS NULL OR q.direction = %(direction)s)"]
+        with database() as conn:
+            flags = conn.execute(f"""SELECT flag, count(*) AS events,
+                    count(DISTINCT (route_id,direction,service_date,trip)) AS trips
+                FROM gps_quality q WHERE {' AND '.join(cond)} GROUP BY flag ORDER BY flag""", p).fetchall()
+            versions = conn.execute("""SELECT v.route_id, r.name AS route_name, v.version, v.valid_from, v.valid_to
+                FROM schedule_versions v JOIN routes r ON r.id=v.route_id
+                WHERE (%(route_id)s::text IS NULL OR v.route_id=%(route_id)s)
+                  AND (%(end)s::date IS NULL OR v.valid_from <= %(end)s)
+                  AND (%(start)s::date IS NULL OR v.valid_to >= %(start)s)
+                ORDER BY v.valid_from, v.route_id, v.version""", p).fetchall()
+            return dict(flags=flags, versions=versions)
 
     @router.get("/export")
     def export(format: Literal["csv","xlsx"], f: Filters = Depends()):

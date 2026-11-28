@@ -24,3 +24,21 @@ CREATE TABLE IF NOT EXISTS gps_quality (
  trip text NOT NULL, observed_at timestamptz NOT NULL, flag text NOT NULL CHECK(flag IN ('gap','stuck','off_route')),
  details text NOT NULL, PRIMARY KEY(route_id,direction,service_date,trip,observed_at,flag)
 );
+-- Raw positions from the SmartTransport collector. Arrivals are derived by match_gps.py.
+CREATE TABLE IF NOT EXISTS gps_points (
+ vehicle text NOT NULL, route_id text NOT NULL REFERENCES routes, direction smallint NOT NULL CHECK (direction IN (0,1)),
+ observed_at timestamptz NOT NULL, geom point NOT NULL, PRIMARY KEY(vehicle,observed_at)
+);
+CREATE INDEX IF NOT EXISTS gps_points_route ON gps_points(route_id,observed_at);
+-- Official non-working days. Fixed federal holidays are preloaded; add government transfers yearly.
+CREATE TABLE IF NOT EXISTS holidays (day date PRIMARY KEY, name text NOT NULL);
+INSERT INTO holidays
+SELECT make_date(y,m,d), n FROM generate_series(2025,2027) y,
+ (VALUES (1,1,'Новый год'),(1,2,'Новогодние каникулы'),(1,3,'Новогодние каникулы'),(1,4,'Новогодние каникулы'),
+         (1,5,'Новогодние каникулы'),(1,6,'Новогодние каникулы'),(1,7,'Рождество'),(1,8,'Новогодние каникулы'),
+         (2,23,'День защитника Отечества'),(3,8,'Международный женский день'),(5,1,'Праздник Весны и Труда'),
+         (5,9,'День Победы'),(6,12,'День России'),(11,4,'День народного единства')) h(m,d,n)
+ON CONFLICT DO NOTHING;
+-- Two vehicles serving one planned trip are recorded as a duplicate run.
+ALTER TABLE gps_quality DROP CONSTRAINT IF EXISTS gps_quality_flag_check;
+ALTER TABLE gps_quality ADD CONSTRAINT gps_quality_flag_check CHECK(flag IN ('gap','stuck','off_route','duplicate_run'));

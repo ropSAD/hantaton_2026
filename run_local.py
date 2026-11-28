@@ -12,7 +12,14 @@ from fastapi.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "backend"))
-from import_data import read_package, save_package
+# SmartTransport settings must be in the environment before config.py is imported.
+_env = ROOT / ".env.smarttransport"
+if _env.exists():
+    for _line in _env.read_text(encoding="utf-8").splitlines():
+        if "=" in _line and not _line.lstrip().startswith("#"):
+            _key, _value = _line.split("=", 1)
+            if _value.strip():
+                os.environ.setdefault(_key.strip(), _value.strip())
 from main import app
 from operational import migrate
 
@@ -40,8 +47,13 @@ def run():
             if not conn.execute("SELECT to_regclass('public.routes')").fetchone()[0]:
                 conn.execute((ROOT / "backend/schema.sql").read_text(encoding="utf-8-sig"))
             migrate(conn)
-            if not conn.execute("SELECT EXISTS(SELECT 1 FROM stop_calls WHERE route_id=%s)", ("S12",)).fetchone()[0]:
-                save_package(conn, read_package(ROOT / "backend/sample"))
+        # The collector runs in the same process locally; in Docker it is a separate service.
+        if os.environ.get("SMARTTRANSPORT_TOKEN"):
+            import threading
+            from collector import main as collect
+            threading.Thread(target=collect, name="collector", daemon=True).start()
+        else:
+            print("SMARTTRANSPORT_TOKEN is empty: the map stays empty until .env.smarttransport is filled")
         app.mount("/", StaticFiles(directory=dist, html=True), name="client")
         uvicorn.run(app, host="127.0.0.1", port=8080)
     finally:

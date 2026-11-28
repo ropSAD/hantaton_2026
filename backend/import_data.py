@@ -147,11 +147,22 @@ def save_package(connection, package):
                         [(route_id, d, day, trip) for day, d, trip in trips])
         cur.executemany("""INSERT INTO passages(route_id,direction,service_date,trip,to_seq,planned_seconds,
                         actual_seconds,arrived_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", passages)
-        cur.executemany("""INSERT INTO vehicles(id,route_id,direction,geom,observed_at)
-                        VALUES (%s,%s,%s,point(%s,%s),%s)
-                        ON CONFLICT(id) DO UPDATE SET route_id=excluded.route_id,direction=excluded.direction,
-                        geom=excluded.geom,observed_at=excluded.observed_at
-                        WHERE vehicles.observed_at < excluded.observed_at""", vehicles.values())
+        save_vehicle_positions(cur, vehicles.values())
+
+
+def save_vehicle_positions(cursor, vehicles):
+    cursor.executemany("""INSERT INTO vehicles(id,route_id,direction,geom,observed_at)
+                         VALUES (%s,%s,%s,point(%s,%s),%s)
+                         ON CONFLICT(id) DO UPDATE SET route_id=excluded.route_id,direction=excluded.direction,
+                         geom=excluded.geom,observed_at=excluded.observed_at
+                         WHERE vehicles.observed_at < excluded.observed_at""", vehicles)
+
+
+def save_track_points(cursor, vehicles):
+    """Keep every received position: arrivals at stops are derived from the history, not the last point."""
+    cursor.executemany("""INSERT INTO gps_points(vehicle,route_id,direction,observed_at,geom)
+                         VALUES (%s,%s,%s,%s,point(%s,%s)) ON CONFLICT DO NOTHING""",
+                       [(v, route, way, observed, lon, lat) for v, route, way, lon, lat, observed in vehicles])
 
 
 def main():

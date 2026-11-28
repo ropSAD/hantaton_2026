@@ -1,11 +1,10 @@
-export type Route = {id:string;name:string;source:'archive'|'demo'|'live';dates:string[];directions:number[]};
-export type Stop = {id:string;name:string;lat:number;lon:number};
-export type Vehicle = {id:string;lat:number;lon:number;observed_at:string;stale:boolean};
-export type Pass = {trip:string;planned:number;actual:number};
-export type Segment = {from_id:string;to_id:string;avg:number|null;count:number;passes:Pass[]};
-export type Analytics = {stops:Stop[];segments:Segment[];hourly:{hour:number;avg:number|null;count:number}[]};
-export const colors = ['#22824f','#e0bc38','#ed882e','#c74643','#929b97'];
-export function zoneColor(count:number,avg:number|null) {
-  return colors[count<3 || avg==null?4:avg<2?0:avg<4?1:avg<6?2:3];
-}
-export const fmt = (value:number) => value.toLocaleString('ru',{maximumFractionDigits:1});
+export type Settings={early_seconds:number;on_time_seconds:number;small_seconds:number;significant_seconds:number;stale_seconds:number;lost_seconds:number;poll_seconds:number;stop_radius_metres:number};
+export type Direction={direction:number;name:string|null;geometry:[number,number][];stops:string[]};
+export type CatalogRoute={id:string;external_id:number;number:string;name:string;route_type:number|null;from_station:string|null;to_station:string|null;company:string|null;directions:Direction[]};
+export type CatalogStop={id:string;name:string;description:string|null;azimuth:number|null;lon:number;lat:number;routes:string[]};
+export type Catalog={routes:CatalogRoute[];stops:CatalogStop[]};
+export type DelayClass='early'|'on_time'|'small'|'significant'|'critical'|'unknown';
+export type Vehicle={id:string;gos_num:string|null;route_id:string;direction:number;route_number:string|null;route_name:string;lon:number;lat:number;speed:number|null;heading:number|null;nav_time:string;stale:boolean;big_jump:boolean;low_floor:boolean|null;wifi:boolean|null;air_conditioning?:boolean|null;anim:[number,number][]|null;delay:number|null;trip:string|null;delay_class:DelayClass};
+export const fmt=(value:number,digits=1)=>value.toLocaleString('ru',{maximumFractionDigits:digits});
+export const clock=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('ru',{timeZone:'Asia/Yekaterinburg',hour:'2-digit',minute:'2-digit'}).format(new Date(iso)):'—';
+export const clockSec=(iso:string|null|undefined)=>iso?new Intl.DateTimeFormat('ru',{timeZone:'Asia/Yekaterinburg',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date(iso)):'—';
