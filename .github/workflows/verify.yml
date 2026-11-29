@@ -25,7 +25,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r backend/requirements.txt
       - run: python -m unittest discover -s backend
-      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/schema.sql -f backend/operational.sql -f backend/realtime.sql
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/database/schema.sql -f backend/database/operational.sql -f backend/database/realtime.sql
       - run: python backend/import_data.py backend/sample
       - run: python backend/import_data.py backend/sample
       - name: Verify report API

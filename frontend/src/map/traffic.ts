@@ -1,6 +1,5 @@
-import type {CatalogRoute,CatalogStop} from '../types';
+import type {CatalogRoute,CatalogStop} from '../shared/types';
 import {along,metres,type LngLat} from './geo';
-export type SegmentDelay={route_id:string;direction:number;seq:number;delay:number;arrivals:number;level:'free'|'slow'|'jam'|'standstill'};
 export type Segment={route_id:string;direction:number;seq:number;path:LngLat[]};
 // Cut a direction's real geometry into stop-to-stop pieces: the piece ending at stop k carries
 // the delay measured at stop k, like a road segment on a traffic map.

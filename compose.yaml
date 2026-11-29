@@ -8,9 +8,9 @@ services:
       POSTGRES_PASSWORD: ${REIS_DB_PASSWORD:?Set REIS_DB_PASSWORD in .env}
     volumes:
       - reis_db:/var/lib/postgresql/data
-      - ./backend/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
-      - ./backend/operational.sql:/docker-entrypoint-initdb.d/002-operational.sql:ro
-      - ./backend/realtime.sql:/docker-entrypoint-initdb.d/003-realtime.sql:ro
+      - ./backend/database/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+      - ./backend/database/operational.sql:/docker-entrypoint-initdb.d/002-operational.sql:ro
+      - ./backend/database/realtime.sql:/docker-entrypoint-initdb.d/003-realtime.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "reis", "-d", "reis"]
       interval: 3s

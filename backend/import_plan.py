@@ -139,7 +139,7 @@ def main():
         raise SystemExit("--from is after --to")
     import psycopg
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        from operational import migrate
+        from database.operational import migrate
         migrate(conn)
         count, problems = save(conn, args.plan, args.source, args.first, args.last, args.bridge)
     for problem in problems:

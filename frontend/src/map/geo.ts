@@ -3,16 +3,6 @@ export function metres([a,b]:LngLat,[c,d]:LngLat){
   const k=Math.PI/180,x=(c-a)*k*Math.cos((b+d)/2*k),y=(d-b)*k;
   return Math.sqrt(x*x+y*y)*6371000;
 }
-export function motionPath(from:LngLat,previousFix:LngLat,to:LngLat,points:LngLat[]|null):LngLat[]|null{
-  if(!points||points.length<3)return null;
-  const direct=metres(previousFix,to);
-  const first=points[0],last=points[points.length-1];
-  // SmartTransport can repeat or omit fixes. Only use the curve for this pair of fixes.
-  if(metres(first,previousFix)>40||metres(last,to)>40||metres(from,previousFix)>40)return null;
-  const path=[from,...points.slice(1,-1),to];
-  const length=path.slice(1).reduce((total,point,i)=>total+metres(path[i],point),0);
-  return Number.isFinite(length)&&length<=Math.max(80,direct*2.5)?path:null;
-}
 // Position along a polyline at fraction t (0..1), by length.
 export function along(path:LngLat[],t:number):LngLat{
   if(path.length<2)return path[0];

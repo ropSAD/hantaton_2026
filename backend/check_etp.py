@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from smarttransport import ProviderError, SmartTransport
+from transport.smarttransport import ProviderError, SmartTransport
 
 
 def load_env(path):
@@ -38,7 +38,7 @@ def main():
             subroutes = route.get("subroutes") or []
             for sub in subroutes[:2]:
                 stations = sub.get("stations") or []
-                from catalog import GEOMETRY_KEYS, parse_geometry
+                from transport.catalog import GEOMETRY_KEYS, parse_geometry
                 raw = next((sub.get(k) for k in GEOMETRY_KEYS if sub.get(k)), None)
                 parsed = parse_geometry(raw)
                 print(f"  subroute id={sub.get('id')} name={sub.get('name')} stations={len(stations)} keys={sorted(sub)}")

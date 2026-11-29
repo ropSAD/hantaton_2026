@@ -70,7 +70,7 @@ def read_package(folder):
         if len(indices) < 2 or indices != list(range(len(indices))):
             raise ValueError(f"Expected contiguous stop sequence from zero for direction {way}")
 
-    from operational import normalize_package_ids
+    from database.operational import normalize_package_ids
     stops, sequence = normalize_package_ids(folder, route, stops, sequence)
     route_id = route["id"]
     trips = {}
@@ -85,7 +85,7 @@ def read_package(folder):
         planned = instant(row["planned_at"])
         actual = instant(row["actual_at"]) if row["actual_at"] else None
         observations[seq] = planned, actual
-    from operational import read_operations
+    from database.operational import read_operations
     ops = read_operations(folder, route, stops, sequence, trips)
     passages = []
     for (day, way, trip), observations in trips.items():
@@ -140,7 +140,7 @@ def save_package(connection, package):
         cur.executemany("""INSERT INTO route_stops(route_id,direction,seq,stop_id) VALUES (%s,%s,%s,%s)
                         ON CONFLICT(route_id,direction,seq) DO NOTHING""",
                         [(route_id, d, seq, stop) for (d, seq), stop in sequence.items()])
-        from operational import save_calls
+        from database.operational import save_calls
         save_calls(cur, route, trips, ops)
         # Each listed trip is a complete replacement, including corrections to missing observations.
         cur.executemany("DELETE FROM passages WHERE route_id=%s AND direction=%s AND service_date=%s AND trip=%s",

@@ -31,8 +31,8 @@ MAX_BACKOFF_SECONDS = _int("COLLECTOR_MAX_BACKOFF", 300)
 RETENTION_DAYS = _int("GPS_RETENTION_DAYS", 14)
 
 # GPS freshness
-STALE_SECONDS = _int("GPS_STALE_SECONDS", 120)     # grey marker: position may be outdated
-LOST_SECONDS = _int("GPS_LOST_SECONDS", 900)       # not an active bus any more
+STALE_SECONDS = _int("GPS_STALE_SECONDS", 120)     # no delay estimate on the map
+LOST_SECONDS = _int("GPS_LOST_SECONDS", 180)       # remove the last position from the map
 STOP_RADIUS_METRES = _int("STOP_RADIUS_METRES", 35)  # 25-50 m by the task
 
 # Deviation classes, seconds of actual (or forecast) minus planned time. Preliminary, not a carrier norm:

@@ -1,19 +1,21 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import maplibregl,{type GeoJSONSource,type StyleSpecification} from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import type {Catalog,Settings,Vehicle} from '../types';
-import {delayColors,delayGlyph,deviationText,liveRouteColor as routeColor,lossColors,shortMinutes,textOn,type LossLevel} from '../delay';
-import {useLiveVehicles} from '../live';
-import {useApi} from '../useApi';
-import {along,bounds,metres,motionPath,type LngLat} from './geo';
+import type {Catalog,Settings,Vehicle} from '../shared/types';
+import {delayColors,delayGlyph,deviationText,liveRouteColor as routeColor,lossColors,shortMinutes,textOn,type LossLevel} from '../shared/delay';
+import {useLiveVehicles} from './useLiveVehicles';
+import {useApi} from '../shared/useApi';
+import {bounds,metres,type LngLat} from './geo';
+import {createMotion,isPositionJitter,sampleMotion,type Motion} from './motion';
+import {drop,label,pill} from './markers';
 import {midpoint,segments} from './traffic';
-import {Search} from './Search';
-import {Sheet} from './Sheet';
-import {VehicleCard} from './VehicleCard';
-import {StopCard} from './StopCard';
-import {SegmentCard,type Loss} from './SegmentCard';
-import {RoutePanel,type Filters,type RouteSelection} from './RoutePanel';
-import {Legend} from './Legend';
+import {Search} from './components/Search';
+import {Sheet} from './components/Sheet';
+import {VehicleCard} from './cards/VehicleCard';
+import {StopCard} from './cards/StopCard';
+import {SegmentCard,type Loss} from './cards/SegmentCard';
+import {RoutePanel,type Filters,type RouteSelection} from './components/RoutePanel';
+import {Legend} from './components/Legend';
 
 // Base map of the city transport portal: the same Smart Transport tile server (512 px retina tiles,
 // open CORS). VITE_MAP_TILES switches to another raster source, e.g. https://tile.openstreetmap.org/{z}/{x}/{y}.png
@@ -22,38 +24,17 @@ const style:StyleSpecification={version:8,
   sources:{base:{type:'raster',tiles:[tiles],tileSize:256,maxzoom:19,attribution:import.meta.env.VITE_MAP_ATTRIBUTION||'Карта © «Умный транспорт», данные © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}},
   layers:[{id:'base',type:'raster',source:'base'}]};
 const SURGUT:LngLat=[73.396,61.254];
+const NEARBY_STOP_RADIUS=800;
+const NEARBY_STOP_LIMIT=5;
+const FALLBACK_STOP_RADIUS=2000;
+const MAX_LOCATION_ERROR_METRES=200;
+const LOCATION_TIMEOUT_MS=15000;
 const empty:GeoJSON.FeatureCollection={type:'FeatureCollection',features:[]};
 export type Card={kind:'vehicle'|'stop'|'segment';id:string}|{kind:'routes'}|null;
 export type MapLink={routes?:string[];routeLines?:string[];stop?:string;vehicle?:string;segment?:string};
-type Motion={from:LngLat;to:LngLat;path:LngLat[]|null;start:number;dur:number};
 const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wide=()=>innerWidth>=760;
 const periods:[string,string][]=[['15m','15 мин'],['1h','Час'],['today','Сегодня'],['7d','7 дней']];
-
-// Images are drawn locally (no glyph server): a drop pointing along the heading, the route number with
-// a low-floor tag like on the city portal, and pills for deviation and segment loss.
-const canvas=(w:number,h:number)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return [c,c.getContext('2d')!] as const;};
-const image=(c:HTMLCanvasElement,g:CanvasRenderingContext2D,r:number)=>({width:c.width,height:c.height,data:new Uint8Array(g.getImageData(0,0,c.width,c.height).data.buffer),pixelRatio:r});
-function drop(id:string){
-  const [,color,stale,tip,ring]=id.split('|');const r=2,size=40*r,[c,g]=canvas(size,size);
-  g.globalAlpha=stale==='1'?0.55:1;g.fillStyle=color;g.strokeStyle=ring==='1'?'#1d2229':'#fff';g.lineWidth=(ring==='1'?3:2)*r;g.beginPath();
-  if(tip==='1'){g.moveTo(size/2,2*r);g.arc(size/2,size/2,13*r,-Math.PI/2+0.75,-Math.PI/2-0.75+2*Math.PI);g.closePath();}else g.arc(size/2,size/2,13*r,0,7);
-  g.fill();g.stroke();return image(c,g,r);
-}
-function label(id:string){
-  const [,text,glyph,low,fg]=id.split('|');const r=2,tag=low==='1'?22:0,w=(40+2*tag)*r,h=40*r,[c,g]=canvas(w,h),cx=w/2,cy=h/2;
-  g.fillStyle=fg||'#fff';g.font=`700 ${(text.length>3?10:12)*r}px "Golos Text",system-ui,sans-serif`;g.textAlign='center';g.textBaseline='middle';g.fillText(text,cx,cy+r);
-  if(tag){g.fillStyle='#fff';g.strokeStyle='#1b2430';g.lineWidth=1.2*r;g.beginPath();g.roundRect(cx+15*r,cy-8*r,18*r,16*r,3*r);g.fill();g.stroke();
-    g.fillStyle='#1b2430';g.font=`700 ${11*r}px system-ui,sans-serif`;g.fillText('♿',cx+24*r,cy+r);}
-  if(glyph&&glyph!=='✓'){g.fillStyle='#1b2430';g.beginPath();g.arc(cx+11*r,cy-11*r,6*r,0,7);g.fill();g.fillStyle='#fff';g.font=`700 ${7*r}px system-ui,sans-serif`;g.fillText(glyph.slice(0,2),cx+11*r,cy-10.5*r);}
-  return image(c,g,r);
-}
-function pill(id:string){
-  const [,text,color]=id.split('|');const r=2,w=(14+text.length*6.4)*r,h=17*r,[c,g]=canvas(w,h);
-  g.fillStyle=color;g.strokeStyle='#fff';g.lineWidth=1.5*r;g.beginPath();g.roundRect(r,r,w-2*r,h-2*r,7.5*r);g.fill();g.stroke();
-  g.fillStyle=textOn(color);g.font=`700 ${10.5*r}px "Golos Text",system-ui,sans-serif`;g.textAlign='center';g.textBaseline='middle';g.fillText(text,w/2,h/2+r);
-  return image(c,g,r);
-}
 
 export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLink)=>void;onAnalytics:(query:string)=>void}){
   const catalog=useApi<Catalog>('catalog');
@@ -62,12 +43,26 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
   const live=useLiveVehicles(pollSeconds);
   const host=useRef<HTMLDivElement>(null),mapRef=useRef<maplibregl.Map|null>(null);
   const [ready,setReady]=useState(false),[mapError,setMapError]=useState('');
+  const [location,setLocation]=useState<LngLat|null>(null);
+  const [locationError,setLocationError]=useState('');
+  const [locating,setLocating]=useState(false);
+  const [choosingLocation,setChoosingLocation]=useState(false);
+  const choosingLocationRef=useRef(false);
   const [selection,setSelection]=useState<RouteSelection>(()=>({
     routes:link.routes??[],
     lines:link.routeLines?.filter(id=>link.routes?.includes(id))??link.routes??[],
   }));
   const {routes:selected,lines:routeLines}=selection;
   const [filters,setFilters]=useState<Filters>({lowFloor:false,late:false,critical:false,stops:true,lines:true,losses:true});
+  const layersRef=useRef<HTMLDetailsElement>(null);
+  useEffect(()=>{
+    const close=(e:PointerEvent)=>{
+      const details=layersRef.current;
+      if(details?.open&&!details.contains(e.target as Node))details.open=false;
+    };
+    addEventListener('pointerdown',close);
+    return ()=>removeEventListener('pointerdown',close);
+  },[]);
   const [period,setPeriod]=useState('1h');
   const [panel,setPanel]=useState(wide());
   const [card,setCard]=useState<Card>(link.vehicle?{kind:'vehicle',id:link.vehicle}:link.segment?{kind:'segment',id:link.segment}:null);
@@ -75,11 +70,29 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
   const losses=useApi<{segments:Loss[];min_observations:number}>(filters.losses?'analytics/losses?period='+period:null,period==='15m'||period==='1h'?60000:300000);
   const motion=useRef(new Map<string,Motion>()),vehiclesRef=useRef<Vehicle[]>([]);
   const routeById=useMemo(()=>new Map(catalog.data?.routes.map(r=>[r.id,r])??[]),[catalog.data]);
+  const nearbyStops=useMemo(()=>{
+    if(!location||!catalog.data)return [];
+    const candidates=catalog.data.stops
+      .map(stop=>({stop,distance:metres(location,[stop.lon,stop.lat])}))
+      .filter(s=>s.distance<=FALLBACK_STOP_RADIUS)
+      .sort((a,b)=>a.distance-b.distance);
+    const nearby=candidates.filter(s=>s.distance<=NEARBY_STOP_RADIUS).slice(0,NEARBY_STOP_LIMIT);
+    return nearby.length?nearby:candidates.slice(0,1);
+  },[location,catalog.data]);
+  const nearbyStopIds=useMemo(()=>new Set(nearbyStops.map(({stop})=>stop.id)),[nearbyStops]);
   const allSegments=useMemo(()=>{const stops=new Map(catalog.data?.stops.map(s=>[s.id,s])??[]);return catalog.data?.routes.flatMap(r=>segments(r,stops))??[];},[catalog.data]);
   const lossByKey=useMemo(()=>new Map((losses.data?.segments??[]).map(s=>[s.route_id+'|'+s.direction+'|'+s.seq,s])),[losses.data]);
 
   // Keep the URL in sync: selected routes, open stop / bus / segment (direct links, back/forward).
   useEffect(()=>{onLink({routes:selected,routeLines,stop:card?.kind==='stop'?card.id:undefined,vehicle:card?.kind==='vehicle'?card.id:undefined,segment:card?.kind==='segment'?card.id:undefined});},[selection,card]);
+
+  function chooseLocation(active:boolean){
+    choosingLocationRef.current=active;
+    setChoosingLocation(active);
+    const canvas=mapRef.current?.getCanvas();
+    if(canvas)canvas.style.cursor=active?'crosshair':'';
+    if(active)setFollow(null);
+  }
 
   useEffect(()=>{
     if(!host.current)return;
@@ -90,7 +103,72 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
     map.touchZoomRotate.disableRotation();
     // Zoom and geolocation on the right edge, vertically centred, like on the city portal.
     map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
-    map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true}}),'top-right');
+    const locationControl=document.createElement('div');
+    locationControl.className='maplibregl-ctrl maplibregl-ctrl-group';
+    const locateButton=document.createElement('button');
+    locateButton.type='button';
+    locateButton.className='maplibregl-ctrl-geolocate';
+    locateButton.title='Моё местоположение';
+    locateButton.setAttribute('aria-label',locateButton.title);
+    const locateIcon=document.createElement('span');
+    locateIcon.className='maplibregl-ctrl-icon';
+    locateIcon.setAttribute('aria-hidden','true');
+    locateButton.append(locateIcon);
+    locationControl.append(locateButton);
+    const locationDot=document.createElement('div');
+    locationDot.className='maplibregl-user-location-dot';
+    const locationMarker=new maplibregl.Marker({element:locationDot});
+    function showLocation(point:LngLat){
+      setFollow(null);
+      setCard(null);
+      setLocationError('');
+      setLocation(point);
+      setFilters(current=>current.stops?current:{...current,stops:true});
+      locationMarker.setLngLat(point).addTo(map);
+    }
+    let stopLocating:(()=>void)|undefined;
+    locateButton.onclick=()=>{
+      chooseLocation(false);
+      if(!window.isSecureContext){setLocationError('Геопозиция доступна через HTTPS или на localhost.');return;}
+      const geolocation=navigator.geolocation;
+      if(!geolocation){setLocationError('Браузер не поддерживает определение геопозиции.');return;}
+      locateButton.disabled=true;
+      setLocationError('');
+      setLocating(true);
+      let finished=false,bestAccuracy=Infinity;
+      const finish=(message='')=>{
+        stopLocating?.();
+        locateButton.disabled=false;
+        setLocating(false);
+        setLocationError(message);
+      };
+      const timer=setTimeout(()=>finish(Number.isFinite(bestAccuracy)
+        ?`Не удалось уточнить геопозицию (погрешность ±${Math.round(bestAccuracy)} м).`
+        :'Не удалось определить местоположение.'),LOCATION_TIMEOUT_MS);
+      const watch=geolocation.watchPosition(({coords:{longitude,latitude,accuracy}})=>{
+        if(finished)return;
+        if(!Number.isFinite(accuracy)||accuracy<0||!Number.isFinite(longitude)||!Number.isFinite(latitude))return;
+        bestAccuracy=Math.min(bestAccuracy,accuracy);
+        if(accuracy>MAX_LOCATION_ERROR_METRES)return;
+        finish();
+        showLocation([longitude,latitude]);
+      },error=>{
+        if(!finished&&error.code===1)finish('Разрешите доступ к геопозиции в браузере и в настройках устройства.');
+      },{enableHighAccuracy:true,maximumAge:0,timeout:LOCATION_TIMEOUT_MS});
+      stopLocating=()=>{
+        finished=true;
+        clearTimeout(timer);
+        geolocation.clearWatch(watch);
+        stopLocating=undefined;
+      };
+    };
+    map.addControl({onAdd:()=>locationControl,onRemove:()=>locationControl.remove()},'top-right');
+    map.on('click',e=>{
+      if(!choosingLocationRef.current)return;
+      e.preventDefault();
+      chooseLocation(false);
+      showLocation([e.lngLat.lng,e.lngLat.lat]);
+    });
     map.on('error',e=>{if(String(e.error?.message??'').toLowerCase().includes('tile'))setMapError('Не удалось загрузить часть подложки карты');});
     map.on('dragstart',()=>setFollow(null));
     // style.load does not wait for base tiles: a slow tile server must not delay buses and routes.
@@ -109,31 +187,49 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
       map.addLayer({id:'losses-casing',type:'line',source:'losses',layout:{'line-cap':'round','line-join':'round','line-sort-key':['get','rank']},paint:{'line-color':'#fff','line-width':['interpolate',['linear'],['zoom'],10,3,16,9],'line-offset':offset}});
       map.addLayer({id:'losses',type:'line',source:'losses',layout:{'line-cap':'round','line-join':'round','line-sort-key':['get','rank']},paint:{'line-color':['get','color'],'line-width':['interpolate',['linear'],['zoom'],10,1.8,16,6],'line-offset':offset}});
       map.addLayer({id:'loss-labels',type:'symbol',source:'loss-labels',minzoom:12,layout:{'icon-image':['get','icon'],'icon-allow-overlap':false,'icon-padding':3,'symbol-sort-key':['get','rank']}});
-      map.addLayer({id:'stops',type:'circle',source:'stops',filter:['any',['==',['get','sel'],1],['>=',['zoom'],12]],
-        layout:{'circle-sort-key':['get','sel']},
+      const stopPriority:maplibregl.ExpressionSpecification=['get','priority'];
+      map.addLayer({id:'stops',type:'circle',source:'stops',filter:['any',['>',stopPriority,0],['>=',['zoom'],12]],
+        layout:{'circle-sort-key':stopPriority},
         paint:{
-          'circle-radius':['interpolate',['linear'],['zoom'],12,['case',['==',['get','sel'],1],4,2.5],14,['case',['==',['get','sel'],1],6,5],17,8],
-          'circle-color':['case',['==',['get','sel'],1],'#2046aa','#536783'],
+          'circle-radius':['interpolate',['linear'],['zoom'],12,['case',['==',stopPriority,1],4,2.5],14,['case',['==',stopPriority,1],6,5],17,8],
+          'circle-color':['case',['==',stopPriority,1],'#2046aa','#536783'],
           'circle-stroke-color':'#fff','circle-stroke-width':1.5,
         }});
       const size:maplibregl.ExpressionSpecification=['interpolate',['linear'],['zoom'],10,0.7,15,1];
-      map.addLayer({id:'veh-drop',type:'symbol',source:'vehicles',layout:{'icon-image':['get','drop'],'icon-rotate':['get','heading'],'icon-rotation-alignment':'map','icon-allow-overlap':true,'icon-ignore-placement':true,'icon-size':size,'symbol-sort-key':['get','rank']}});
-      map.addLayer({id:'veh-label',type:'symbol',source:'vehicles',layout:{'icon-image':['get','label'],'icon-allow-overlap':true,'icon-ignore-placement':true,'icon-size':size,'symbol-sort-key':['get','rank']}});
+      map.addLayer({id:'veh-drop',type:'symbol',source:'vehicles',layout:{'icon-image':['get','drop'],'icon-rotate':['get','heading'],'icon-rotation-alignment':'map','icon-allow-overlap':true,'icon-ignore-placement':true,'icon-size':size,'symbol-sort-key':['get','drawRank']}});
+      map.addLayer({id:'veh-label',type:'symbol',source:'vehicles',layout:{'icon-image':['get','label'],'icon-allow-overlap':true,'icon-ignore-placement':true,'icon-size':size,'symbol-sort-key':['get','drawRank']}});
       // Deviation pills under the buses; at low zoom they hide on collision, the selected bus wins.
-      map.addLayer({id:'veh-dev',type:'symbol',source:'vehicles',minzoom:12.5,layout:{'icon-image':['get','dev'],'icon-anchor':'top','icon-offset':[0,15],'icon-allow-overlap':false,'icon-padding':1,'symbol-sort-key':['get','rank']}});
+      map.addLayer({id:'veh-dev',type:'symbol',source:'vehicles',minzoom:12.5,
+        filter:['!=',['get','dev'],''],layout:{'icon-image':['get','dev'],'icon-anchor':'top','icon-offset':[0,15],'icon-allow-overlap':false,'icon-padding':1,'symbol-sort-key':['get','rank']}});
       map.addLayer({id:'veh-equipment',type:'symbol',source:'vehicles',minzoom:15,
         filter:['!=',['get','equipment'],''],layout:{'icon-image':['get','equipment'],'icon-anchor':'bottom',
           'icon-offset':[0,-18],'icon-allow-overlap':false,'icon-padding':2,'symbol-sort-key':['get','rank']}});
+      map.addLayer({id:'nearby-stops',type:'circle',source:'stops',filter:['==',['get','nearby'],true],
+        paint:{'circle-radius':9,'circle-color':'#ffcb45','circle-stroke-color':'#583a00','circle-stroke-width':2.5}});
       const hit=(layer:string,kind:'vehicle'|'stop'|'segment')=>{
         map.on('click',layer,e=>{if(e.defaultPrevented)return;const id=e.features?.[0]?.properties?.id;if(id){e.preventDefault();setCard({kind,id:String(id)});if(kind!=='vehicle')setFollow(null);}});
-        map.on('mouseenter',layer,()=>{map.getCanvas().style.cursor='pointer';});map.on('mouseleave',layer,()=>{map.getCanvas().style.cursor='';});
+        map.on('mouseenter',layer,()=>{if(!choosingLocationRef.current)map.getCanvas().style.cursor='pointer';});
+        map.on('mouseleave',layer,()=>{if(!choosingLocationRef.current)map.getCanvas().style.cursor='';});
       };
-      hit('veh-drop','vehicle');hit('veh-label','vehicle');hit('veh-equipment','vehicle');hit('stops','stop');hit('losses','segment');
+      hit('nearby-stops','stop');hit('veh-drop','vehicle');hit('veh-label','vehicle');hit('veh-equipment','vehicle');hit('stops','stop');hit('losses','segment');
       setReady(true);
     });
-    return ()=>{map.remove();mapRef.current=null;};
+    return ()=>{stopLocating?.();locationMarker.remove();map.remove();mapRef.current=null;};
   },[]);
   const source=(id:string)=>mapRef.current?.getSource(id) as GeoJSONSource|undefined;
+
+  useEffect(()=>{
+    const map=mapRef.current;
+    if(!map||!ready||!location)return;
+    const points:LngLat[]=[location,...nearbyStops.map(({stop}):LngLat=>[stop.lon,stop.lat])];
+    const area=bounds(points);
+    if(!area)return;
+    const container=map.getContainer();
+    const panelWidth=container.parentElement?.querySelector('.left-panel.open')?.clientWidth??0;
+    const vertical=Math.min(72,container.clientHeight/4);
+    map.fitBounds(area,{padding:{top:vertical,right:65,bottom:vertical,left:panelWidth?panelWidth+32:25},
+      maxZoom:16,duration:reduceMotion?0:500});
+  },[ready,location,nearbyStops]);
 
   const opened=useRef(false);
   useEffect(()=>{if(link.stop&&ready&&catalog.data&&!opened.current){opened.current=true;openStop(link.stop);}},[link.stop,ready,catalog.data]);
@@ -158,8 +254,10 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
       }
     }
     source('routes')?.setData({type:'FeatureCollection',features:filters.lines?features:[]});
-    source('stops')?.setData({type:'FeatureCollection',features:filters.stops?(catalog.data?.stops??[]).map(s=>({type:'Feature',properties:{id:s.id,sel:onRoute.has(s.id)?1:0},geometry:{type:'Point',coordinates:[s.lon,s.lat]}})):[]});
-  },[ready,routeLines,busRoute,busDirection,busColor,routeById,catalog.data,filters.lines,filters.stops]);
+    source('stops')?.setData({type:'FeatureCollection',features:filters.stops?(catalog.data?.stops??[]).map(s=>({
+      type:'Feature',properties:{id:s.id,priority:onRoute.has(s.id)?1:0,nearby:nearbyStopIds.has(s.id)},geometry:{type:'Point',coordinates:[s.lon,s.lat]},
+    })):[]});
+  },[ready,routeLines,busRoute,busDirection,busColor,routeById,catalog.data,filters.lines,filters.stops,nearbyStopIds]);
 
   // Time-loss layer on real route geometry, one piece per stop-to-stop segment and direction.
   useEffect(()=>{
@@ -179,43 +277,63 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
     source('loss-labels')?.setData({type:'FeatureCollection',features:labels});
   },[ready,lossByKey,allSegments,selected,routeLines,filters.losses,filters.lines,busRoute,busDirection]);
 
-  // Vehicles: motion from the drawn position to the new fix (animPoints when given); jumps snap.
+  // Continue from the rendered position. A fix after a GPS outage starts a new track.
   useEffect(()=>{
+    const previous=new Map(vehiclesRef.current.map(v=>[v.id,v]));
     vehiclesRef.current=live.vehicles;
-    const now=performance.now(),dur=Math.min(12000,pollSeconds*1000),next=new Map<string,Motion>();
+    const now=performance.now(),next=new Map<string,Motion>();
     for(const v of live.vehicles){
-      const to:LngLat=[v.lon,v.lat],old=motion.current.get(v.id);
-      if(old&&old.to[0]===to[0]&&old.to[1]===to[1]){next.set(v.id,old);continue;}
-      const from=old?position(old,now):to;
-      const snap=reduceMotion||!old||v.big_jump||v.stale||metres(from,to)>1500;
-      const path=old&&!snap?motionPath(from,old.to,to,v.anim):null;
-      next.set(v.id,{from:snap?to:from,to,path,start:now,dur});
+      const to:LngLat=[v.lon,v.lat],old=motion.current.get(v.id),last=previous.get(v.id);
+      const sameRoute=last?.route_id===v.route_id&&last.direction===v.direction;
+      if(old&&last&&sameRoute&&last.stale===v.stale){
+        const sameFix=last.nav_time===v.nav_time;
+        if(sameFix||(!v.big_jump&&isPositionJitter(old.to,to,last.speed,v.speed))){
+          next.set(v.id,old);
+          continue;
+        }
+      }
+      const elapsed=last?Date.parse(v.nav_time)-Date.parse(last.nav_time):0;
+      const snap=reduceMotion||!old||v.big_jump||v.stale||last?.stale||!sameRoute||
+        elapsed>(settings?.stale_seconds??120)*1000||metres(old.to,to)>1500;
+      const route=routeById.get(v.route_id)?.directions.find(d=>d.direction===v.direction)?.geometry;
+      next.set(v.id,createMotion(old,to,v.heading,now,elapsed>0?elapsed:pollSeconds*1000,v.anim,route,snap));
     }
     motion.current=next;
-  },[live.vehicles,pollSeconds]);
+  },[live.vehicles,pollSeconds,routeById,settings?.stale_seconds]);
   const chosenId=card?.kind==='vehicle'?card.id:null;
   useEffect(()=>{
     if(!ready)return;
-    let frame=0,last=0,lastFollow=0;
+    let frame=0,last=0,lastFollow=0,wasMoving=false;
+    let lastVehicles:Vehicle[]|undefined;
+    let followedPosition:LngLat|undefined;
+    const selectedRoutes=selected.length?new Set(selected):null;
     const draw=(t:number)=>{
       frame=requestAnimationFrame(draw);
-      if(t-last<66)return;last=t;
-      const filter=selected.length?new Set(selected):null,features:GeoJSON.Feature[]=[];
+      if(t-last<33)return;last=t;
+      const features:GeoJSON.Feature[]=[];
+      const newSnapshot=lastVehicles!==vehiclesRef.current;
+      if(!newSnapshot&&!wasMoving&&!follow)return;
+      lastVehicles=vehiclesRef.current;
+      let moving=false;
       for(const v of vehiclesRef.current){
         const m=motion.current.get(v.id);if(!m)continue;
         const cls=v.stale?'unknown':v.delay_class,isChosen=v.id===chosenId;
-        const color=!v.stale&&cls==='unknown'?routeColor:delayColors[cls];
-        if(!isChosen&&((filter&&!filter.has(v.route_id))||(filters.lowFloor&&!v.low_floor)||(filters.late&&!['small','significant','critical'].includes(cls))||(filters.critical&&cls!=='critical')))continue;
-        const pos=position(m,t);
+        const color=cls==='unknown'?routeColor:delayColors[cls];
+        if(!isChosen&&((selectedRoutes&&!selectedRoutes.has(v.route_id))||(filters.lowFloor&&!v.low_floor)||(filters.late&&!['small','significant','critical'].includes(cls))||(filters.critical&&cls!=='critical')))continue;
+        const sample=sampleMotion(m,t),pos=sample.point,heading=v.stale?null:sample.heading;
+        if(t<m.start+m.duration)moving=true;
         const equipment=[v.air_conditioning?'Кондиционер':'',v.wifi?'Wi-Fi':''].filter(Boolean).join(' · ');
-        if(isChosen&&follow===v.id&&t-lastFollow>1500){lastFollow=t;mapRef.current?.easeTo({center:pos,duration:1000});}
-        features.push({type:'Feature',properties:{id:v.id,heading:v.heading??0,rank:isChosen?0:1,
-          drop:['drop',color,v.stale?1:0,v.heading!=null?1:0,isChosen?1:0].join('|'),
-          label:['lbl',v.route_number??'?',delayGlyph[cls],v.low_floor?1:0,cls==='small'?'#1d2229':'#fff'].join('|'),
-          equipment:equipment?'pill|'+equipment+'|#233749':'',
-          dev:['pill',(v.stale?'устарело':deviationText(v.delay,cls)),delayColors[cls]].join('|')},geometry:{type:'Point',coordinates:pos}});
+        if(isChosen&&follow===v.id&&t-lastFollow>1500&&(!followedPosition||metres(followedPosition,pos)>2)){
+          followedPosition=pos;lastFollow=t;mapRef.current?.easeTo({center:pos,duration:reduceMotion?0:1000});
+        }
+        features.push({type:'Feature',properties:{id:v.id,heading:heading??0,rank:isChosen?0:1,drawRank:isChosen?2:v.stale?0:1,
+          drop:['drop',color,v.stale?1:0,heading!=null?1:0,isChosen?1:0].join('|'),
+          label:['lbl',v.route_number??'?',v.stale?'':delayGlyph[cls],v.low_floor?1:0,textOn(color)].join('|'),
+          equipment:equipment&&!v.stale?'pill|'+equipment+'|#233749':'',
+          dev:v.stale?'':['pill',deviationText(v.delay,cls),color].join('|')},geometry:{type:'Point',coordinates:pos}});
       }
-      source('vehicles')?.setData({type:'FeatureCollection',features});
+      if(newSnapshot||wasMoving||moving)source('vehicles')?.setData({type:'FeatureCollection',features});
+      wasMoving=moving;
     };
     frame=requestAnimationFrame(draw);
     return ()=>cancelAnimationFrame(frame);
@@ -248,16 +366,24 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
     <div className="map-status" role="status">
       {catalog.error?<span className="bad">Справочник: {catalog.error}</span>:!catalog.data?<span>Загрузка справочника…</span>:catalog.data.routes.length===0?<span className="bad">Справочник пуст: сборщик ещё не загрузил маршруты</span>:null}
       {live.error&&<span className="bad">{live.error}</span>}
-      {filters.losses&&<span className="loss-status">Потери времени: {periods.find(p=>p[0]===period)?.[1]}{losses.error?<b className="bad"> · {losses.error}</b>:losses.data&&!losses.data.segments.length?' · наблюдений пока нет':''}</span>}
       {mapError&&<span className="bad">{mapError}</span>}
+      {locating&&<span>Определяем местоположение…</span>}
+      {choosingLocation?<span>Нажмите на своё место на карте. <button type="button" className="link" onClick={()=>chooseLocation(false)}>Отмена</button></span>:
+        !locating&&(locationError||location)&&<span>
+          {locationError||(catalog.data&&filters.stops&&(nearbyStops.length
+            ?`Ближайшая остановка: ${nearbyStops[0].stop.name}, ${Math.round(nearbyStops[0].distance)} м`
+            :`В радиусе ${FALLBACK_STOP_RADIUS/1000} км остановок нет`))}
+          {' '}<button type="button" className="link" onClick={()=>chooseLocation(true)}>Указать место на карте</button>
+        </span>}
     </div>
     <div className="map-fabs">
-      <details className="fab-menu"><summary className="fab" title="Слои и легенда">◫<span>Слои</span></summary>
+      <details className="fab-menu" ref={layersRef}><summary className="fab" aria-label="Слои карты" title="Слои и легенда">◫<span>Слои</span></summary>
         <div className="layer-box">
           <label><input type="checkbox" checked={filters.losses} onChange={e=>setFilters({...filters,losses:e.target.checked})}/>Потери времени</label>
           {filters.losses&&<div className="seg" role="radiogroup" aria-label="Период потерь">{periods.map(([k,n])=><button key={k} role="radio" aria-checked={period===k} onClick={()=>setPeriod(k)}>{n}</button>)}</div>}
           <label><input type="checkbox" checked={filters.lines} onChange={e=>setFilters({...filters,lines:e.target.checked})}/>Линии маршрутов</label>
           <label><input type="checkbox" checked={filters.stops} onChange={e=>setFilters({...filters,stops:e.target.checked})}/>Остановки</label>
+          {filters.losses&&losses.error&&<p className="muted small bad" role="alert">Не удалось загрузить потери времени. <button className="link" onClick={losses.retry}>Повторить</button></p>}
           <Legend showLoss={filters.losses}/>
         </div>
       </details>
@@ -271,10 +397,4 @@ export function MapView({link,onLink,onAnalytics}:{link:MapLink;onLink:(l:MapLin
       {card.kind==='routes'&&routesPanel}
     </Sheet>}
   </div>;
-}
-
-function position(m:Motion,now:number):LngLat{
-  const t=Math.min(1,(now-m.start)/m.dur);
-  if(m.path)return along(m.path,t);
-  return [m.from[0]+(m.to[0]-m.from[0])*t,m.from[1]+(m.to[1]-m.from[1])*t];
 }

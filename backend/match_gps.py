@@ -13,7 +13,7 @@ from statistics import median
 from zoneinfo import ZoneInfo
 
 import config
-from operational import distance_metres, extract_arrivals, inspect_signals
+from database.operational import distance_metres, extract_arrivals, inspect_signals
 
 LOCAL = config.LOCAL
 RUN_GAP = timedelta(minutes=20)
@@ -196,7 +196,7 @@ def main():
     import psycopg
     day = args.date or datetime.now(LOCAL).date()
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        from operational import migrate
+        from database.operational import migrate
         migrate(conn)
         results = [match_day(conn, args.route, day)] if args.route else match_all(conn, day)
     for result in results:

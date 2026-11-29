@@ -21,7 +21,7 @@ if _env.exists():
             if _value.strip():
                 os.environ.setdefault(_key.strip(), _value.strip())
 from main import app
-from operational import migrate
+from database.operational import migrate
 
 
 def run():
@@ -45,7 +45,7 @@ def run():
         os.environ["DATABASE_URL"] = "postgresql://reis:" + secret.read_text().strip() + "@127.0.0.1:55438/postgres"
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
             if not conn.execute("SELECT to_regclass('public.routes')").fetchone()[0]:
-                conn.execute((ROOT / "backend/schema.sql").read_text(encoding="utf-8-sig"))
+                conn.execute((ROOT / "backend/database/schema.sql").read_text(encoding="utf-8-sig"))
             migrate(conn)
         # The collector runs in the same process locally; in Docker it is a separate service.
         if os.environ.get("SMARTTRANSPORT_TOKEN"):

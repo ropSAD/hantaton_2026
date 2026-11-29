@@ -5,10 +5,10 @@ import psycopg
 from fastapi import FastAPI, HTTPException
 from psycopg.rows import dict_row
 
-from analytics import analytics_router
-from live import live_router
-from losses import losses_router
-from punctuality import report_router
+from api.analytics import analytics_router
+from api.live import live_router
+from api.losses import losses_router
+from api.punctuality import report_router
 
 app = FastAPI(title="Рейс · Сургут", version="0.2.0")
 

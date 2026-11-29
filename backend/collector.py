@@ -18,7 +18,7 @@ from threading import Thread
 import psycopg
 
 import config
-from smarttransport import ProviderError, client_from_config
+from transport.smarttransport import ProviderError, client_from_config
 
 log = logging.getLogger("collector")
 
@@ -69,11 +69,11 @@ def housekeep(conn, now=None):
 
 def main():
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    from catalog import directions_by_subroute, sync
+    from transport.catalog import directions_by_subroute, sync
     from match_gps import match_all
-    from operational import migrate
-    from schedules import ScheduleLoader, has_plan, service_day
-    import vehicles
+    from database.operational import migrate
+    from transport.schedules import ScheduleLoader, has_plan, service_day
+    from transport import vehicles
 
     def connect():
         return psycopg.connect(os.environ["DATABASE_URL"], autocommit=True)
