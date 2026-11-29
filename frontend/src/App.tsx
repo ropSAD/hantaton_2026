@@ -34,7 +34,9 @@ function App(){
     <button aria-pressed={page.name==='dashboard'} onClick={()=>go('/dashboard')}><span aria-hidden="true">▤</span>Аналитика</button></nav>;
   return <div className={'app '+page.name}>
     <a className="skip-content" href="#content">К содержимому</a>
-    <header><div className="masthead"><div className="brand"><i aria-hidden="true" className="brand-mark"/>Рейс<small>Сургут</small></div>{nav}</div></header>
+    <header><div className="masthead"><div className="brand"><i aria-hidden="true" className="brand-mark"/>
+      <span>Рейс Сургут</span>
+    </div>{nav}</div></header>
     <div id="content" tabIndex={-1}><Suspense fallback={<p className="loading" role="status">Загрузка…</p>}>
       {page.name==='map'
         ?<MapView key={page.query} link={mapLink(page.query)} onAnalytics={q=>go('/dashboard?'+q)}

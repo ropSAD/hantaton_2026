@@ -3,6 +3,7 @@ import {clock,clockSec,fmt} from '../../shared/types';
 import {delayColors,delayNames,liveRouteColor,textOn} from '../../shared/delay';
 import {DelayPill} from '../../shared/DelayPill';
 import {useApi} from '../../shared/useApi';
+import {LowFloorIcon} from '../components/LowFloorIcon';
 type StopRow={seq:number;stop_id:string;name:string;status:'passed'|'next'|'future';planned_at:string|null;actual_at:string|null;delay:number|null;forecast_at:string|null;forecast_delay:number|null};
 type Detail={vehicle:Vehicle;company:string|null;route_from:string|null;route_to:string|null;direction_name:string|null;last_stop:string|null;next_stop:string|null;
   delay_note:string|null;forecast_error:string|null;stops:StopRow[];forecasts:{stop_id:string;name:string|null;forecast_at:string;planned_at:string|null;forecast_delay:number|null}[]};
@@ -22,7 +23,9 @@ export function VehicleCard({id,settings,onStop,following,onFollow,onAnalytics}:
     <dl className="facts">
       <dt>Отклонение</dt><dd>{v.stale?'—':<><DelayPill seconds={v.delay} settings={settings}/> <small>{delayNames[cls]}{v.delay!=null?' · последняя подтверждённая остановка':''}</small></>}</dd>
       <dt>Госномер</dt><dd>{v.gos_num??'нет данных'}</dd>
-      <dt>Доступность</dt><dd>{v.low_floor==null?'нет данных':v.low_floor?'♿ низкопольный':'не низкопольный'}</dd>
+      <dt>Доступность</dt><dd>{v.low_floor==null?'нет данных':v.low_floor
+        ?<span className="low-floor-label"><LowFloorIcon/>Низкопольный</span>
+        :'не низкопольный'}</dd>
       <dt>Оснащение</dt><dd>Кондиционер: {availability(v.air_conditioning)} · Wi-Fi: {availability(v.wifi)}</dd>
       <dt>Скорость</dt><dd>{v.speed!=null?fmt(v.speed,0)+' км/ч':'нет данных'}</dd>
       <dt>Курс</dt><dd>{v.heading!=null?compass(v.heading)+' ('+v.heading+'°)':'нет данных'}</dd>

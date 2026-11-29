@@ -1,4 +1,5 @@
 import {textOn} from '../shared/delay';
+import {lowFloorIconColor,lowFloorIconPath,lowFloorIconStroke} from './components/LowFloorIcon';
 
 // Images are drawn locally (no glyph server): a drop pointing along the heading, the route number with
 // a low-floor tag like on the city portal, and pills for deviation and segment loss.
@@ -13,8 +14,15 @@ export function drop(id:string){
 export function label(id:string){
   const [,text,glyph,low,fg]=id.split('|');const r=2,tag=low==='1'?22:0,w=(40+2*tag)*r,h=40*r,[c,g]=canvas(w,h),cx=w/2,cy=h/2;
   g.fillStyle=fg||'#fff';g.font=`700 ${(text.length>3?10:12)*r}px "Segoe UI",system-ui,sans-serif`;g.textAlign='center';g.textBaseline='middle';g.fillText(text,cx,cy+r);
-  if(tag){g.fillStyle='#fff';g.strokeStyle='#1b2430';g.lineWidth=1.2*r;g.beginPath();g.roundRect(cx+15*r,cy-8*r,18*r,16*r,3*r);g.fill();g.stroke();
-    g.fillStyle='#1b2430';g.font=`700 ${11*r}px system-ui,sans-serif`;g.fillText('♿',cx+24*r,cy+r);}
+  if(tag){
+    g.fillStyle='#f8fafc';g.strokeStyle='#64748b';g.lineWidth=r;g.beginPath();
+    g.roundRect(cx+15*r,cy-8*r,18*r,16*r,3*r);g.fill();g.stroke();
+    g.save();
+    g.translate(cx+17*r,cy-7*r);g.scale(14*r/24,14*r/24);
+    g.strokeStyle=lowFloorIconColor;g.lineWidth=lowFloorIconStroke;g.lineCap='round';g.lineJoin='round';
+    g.stroke(new Path2D(lowFloorIconPath));
+    g.restore();
+  }
   if(glyph&&glyph!=='✓'){g.fillStyle='#1b2430';g.beginPath();g.arc(cx+11*r,cy-11*r,6*r,0,7);g.fill();g.fillStyle='#fff';g.font=`700 ${7*r}px system-ui,sans-serif`;g.fillText(glyph.slice(0,2),cx+11*r,cy-10.5*r);}
   return image(c,g,r);
 }
