@@ -1,5 +1,6 @@
 import {useMemo,useState} from 'react';
 import type {CatalogRoute} from '../../shared/types';
+import {LowFloorIcon} from './LowFloorIcon';
 // Route chooser in the spirit of the city portal: short grid of numbers or detailed list,
 // grouped by transport type, with a "low-floor only" switch.
 const typeNames:Record<number,{name:string;color:string}>={1:{name:'Автобус',color:'#e5484d'},3:{name:'Маршрутное такси',color:'#f5b800'}};
@@ -33,7 +34,9 @@ export function RoutePanel({routes,selection,setSelection,filters,setFilters,cou
     <div className="seg" role="group" aria-label="Вид списка"><button aria-pressed={mode==='short'} onClick={()=>setMode('short')}>Коротко</button><button aria-pressed={mode==='full'} onClick={()=>setMode('full')}>Подробно</button></div>
     <input type="search" className="route-search" placeholder="Номер или остановка" value={q} onChange={e=>setQ(e.target.value)} aria-label="Поиск маршрута"/>
     <div className="route-filters" role="group" aria-label="Фильтры автобусов">
-      <label><input type="checkbox" checked={filters.lowFloor} onChange={e=>set({lowFloor:e.target.checked})}/>Только низкопольные</label>
+      <label><input type="checkbox" checked={filters.lowFloor} onChange={e=>set({lowFloor:e.target.checked})}/>
+        <span className="low-floor-label"><LowFloorIcon/>Только низкопольные</span>
+      </label>
       <label><input type="checkbox" checked={filters.late} onChange={e=>set({late:e.target.checked,critical:false})}/>Только опаздывающие</label>
       <label><input type="checkbox" checked={filters.critical} onChange={e=>set({critical:e.target.checked,late:false})}/>Опоздание от 10 минут</label>
     </div>
