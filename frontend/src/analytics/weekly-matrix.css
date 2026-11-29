@@ -1,0 +1,10 @@
+/* Weekly matrix in the design-1 language: light panel, shared heat palette (.hm in design.css). */
+.week-inner {padding:4px 20px 18px}
+.week-tools,.week-tools>div {display:flex;align-items:center;gap:5px}
+.week-period {margin-left:auto;color:var(--muted);font-size:13px}
+.week-tools {flex-wrap:wrap;gap:10px;margin-bottom:6px}
+.week-tools button {border:1px solid #cfcbc1;border-radius:8px;background:#fff;color:var(--ink);padding:7px 12px;font:500 14px var(--font);cursor:pointer;min-height:36px}
+.week-tools button[aria-pressed=true] {background:var(--ink);border-color:var(--ink);color:#fff}
+.week-tools button:disabled {opacity:.4;cursor:default}
+.week-inner>p {font-size:14px;color:var(--ink);background:var(--chip);padding:8px 10px;border-radius:8px}
+@media(max-width:600px){.week-inner{padding:4px 10px 14px}}

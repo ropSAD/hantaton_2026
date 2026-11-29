@@ -1,93 +1,83 @@
-# Bus
+# Рейс · мониторинг общественного транспорта Сургута
 
+Карта автобусов в реальном времени и аналитика соблюдения расписания. Данные берутся из ЕТП Сургута («Умный транспорт», SmartTransport API v10). Интерфейс, карта, расчёт задержек и аналитика написаны с нуля, код и вёрстка портала не копируются.
 
+- **Карта.** Автобусы движутся плавно, у каждого видны номер, направление и цвет задержки. Маршруты строятся по реальной геометрии. Есть поиск остановок и маршрутов, карточки автобуса и остановки с прогнозом и расписанием. Участки маршрутов окрашены по задержке, как пробки.
+- **Аналитика.** Оперативные показатели, динамика только по часам работы, распределение задержек, тепловые матрицы, топ худших, аналитика остановки и автобуса. Фильтры по дате, маршруту, направлению, автобусу и остановке. Есть экспорт CSV/XLSX и печать.
+- **Сбор данных.** Работает в фоне, даже когда сайт закрыт. История копится с момента запуска, фиктивных данных нет.
 
-## Getting started
+- **Карта в стиле городского портала.** Слева панель «Выбор маршрутов»: режимы «Коротко» и «Подробно», поиск, «Только с низким полом», группы «Автобус» и «Маршрутное такси». Автобусы показаны каплями с носиком по направлению движения, номером и табличкой ♿.
+- **Потери времени по участкам.** Каждый участок маршрута между остановками окрашен как пробки по медиане дополнительной потери (отклонение на следующей остановке минус отклонение на предыдущей) за выбранный период: 15 минут, час, сегодня или 7 дней. На участке плашка с минутами, при малой выборке участок серый. У автобусов рядом с маркером подписано отклонение: «+5 мин», «по графику», «нет данных».
+- **Как приложение (PWA).** Устанавливается на телефон: в браузере «Добавить на главный экран». Работает на весь экран, оболочка открывается без сети. Данные о движении всегда берутся из сети.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+- **Доступность.** У автобусов виден признак «низкопольный ♿», на карте есть фильтр «только низкопольные».
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+Подробности архитектуры, подтверждённые запросы API, методика и ограничения описаны в [описании архитектуры](docs/architecture.md).
 
-## Add your files
+## Структура проекта
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+- `frontend/src/analytics` и `frontend/src/map` — аналитика и карта.
+- `frontend/src/shared` и `frontend/src/styles` — общие типы, компоненты и стили.
+- `backend/api`, `backend/transport` и `backend/database` — API, транспортные данные и схема БД.
+- `backend/tests` и `backend/sample` — тесты и входные данные для них.
+- `docs` — архитектура и импорт расписаний.
 
+## Быстрый старт (Docker)
+
+1. Получите токен портала: откройте https://bus.admsurgut.ru в Chrome, нажмите F12 и перейдите на вкладку Network. Выберите любой маршрут, найдите запрос `apiRequest.php?...`, откройте Payload и скопируйте поле `t`.
+2. Скопируйте `.env.smarttransport.example` в `.env.smarttransport` и вставьте токен в `SMARTTRANSPORT_TOKEN=`. Остальное уже настроено для Сургута. Файл в git не попадает.
+3. Проверьте доступ: `python backend/check_etp.py`. Должны появиться маршруты, остановки и автобусы.
+4. Запустите:
+
+```powershell
+if (!(Test-Path .env)) { "REIS_DB_PASSWORD=$([guid]::NewGuid().ToString('N'))" | Set-Content .env -Encoding ascii }
+docker compose up -d --build
+docker compose logs -f collector
 ```
-cd existing_repo
-git remote add origin https://gitlab.hackathon.uriit.ru/UssR/bus.git
-git branch -M main
-git push -uf origin main
+
+Откройте http://127.0.0.1:8080/map (дашборд — /dashboard). Через 1–2 минуты сборщик загрузит справочник и на карте появятся автобусы. Расписание на текущие сутки скачивается при старте и затем каждую ночь после 03:00. Это несколько тысяч запросов с ограничением 2 в секунду, около 20–30 минут. Задержки начинают считаться, как только есть и расписание, и треки.
+
+Сервисы: `db` (PostgreSQL), `backend` (API), `collector` (единственный процесс, который обращается к ЕТП), `web` (nginx и фронтенд). Если у тома БД старая схема, сборщик сам применит миграции при запуске.
+
+## Локальный запуск под Windows без Docker
+
+Нужны Python 3.12–3.14, PostgreSQL (initdb и pg_ctl) и Node.js 22+.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r backend/requirements.txt
+Push-Location frontend; npm.cmd ci; npm.cmd run build; Pop-Location
+.\.venv\Scripts\python run_local.py
 ```
 
-## Integrate with your tools
+`run_local.py` поднимает отдельный кластер PostgreSQL в `.local`, применяет миграции, запускает сборщик в том же процессе (если заполнен `.env.smarttransport`) и открывает сайт на http://127.0.0.1:8080.
 
-* [Set up project integrations](https://gitlab.hackathon.uriit.ru/UssR/bus/-/settings/integrations)
+## Подложка карты
 
-## Collaborate with your team
+По умолчанию используется та же подложка, что и на транспортном портале Сургута: сервер тайлов «Умного транспорта» `maps.bus62.ru`. Он публичный и разрешает запросы с любого сайта. Для production согласуйте использование с владельцем. Другую подложку можно задать при сборке фронтенда через `VITE_MAP_TILES` (например, `https://tile.openstreetmap.org/{z}/{x}/{y}.png`) и `VITE_MAP_ATTRIBUTION`.
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+## Настройки
 
-## Test and Deploy
+Все пороги и интервалы задаются в `.env.smarttransport` (см. пример) и читаются в `backend/config.py`:
+- опрос позиций (по умолчанию 10 с);
+- радиус остановки (35 м);
+- время без новой координаты до скрытия подписи о задержке (120 с) и маркера автобуса (180 с);
+- классы задержки: опережение больше 1 мин, по расписанию до +5, небольшая до +10, значительная до +20, дальше критическая;
+- срок хранения сырых GPS-точек (14 дней).
 
-Use the built-in continuous integration in GitLab.
+## Проверка
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+```sh
+python -m unittest discover -s backend
+cd frontend && npm ci && npm run build
+```
 
-***
+CI (`.github/workflows/verify.yml`) поднимает PostGIS, применяет все миграции и проверяет API отчётов на тестовом пакете `backend/sample`. Этот пакет используется только в тестах и в рабочую базу не загружается.
 
-# Editing this README
+## Дополнительно: план из файлов администрации
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+Кроме расписания из ЕТП можно загрузить план из XLSX администрации: `backend/official_plan.py --plan-csv plan.csv`, затем `backend/import_plan.py plan.csv --from ... --to ... --bridge bridge.csv`. Справочник-мост переводит номера маршрутов и названия остановок в ID ЕТП. Подробнее в [руководстве по импорту](docs/data-import.md).
 
-## Suggestions for a good README
+Карточка остановки использует зимние таблицы администрации Сургута из `backend/transport/municipal_timetable.json`, когда в базе нет плана по этому маршруту. В наборе указаны исходные XLSX, периоды действия, типы дней и проверенные остановки отправления. Время на промежуточных остановках берётся из ЕТП, если оно там есть.
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Для региона Сургут (`86002`) время GPS без указания часового пояса трактуется как UTC. Для другого формата поставщика можно указать `SMARTTRANSPORT_NAV_TZ` в `.env.smarttransport`.

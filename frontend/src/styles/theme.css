@@ -1,0 +1,36 @@
+:root {
+  --bg:#f4f6f8;
+  --paper:var(--bg);
+  --ink:#1d2835;
+  --muted:#526071;
+  --secondary:var(--muted);
+  --line:#dce2e8;
+  --rule:var(--line);
+  --chip:#e9eef4;
+  --acc:#245894;
+  --blue:var(--acc);
+  --font:"Segoe UI",system-ui,Arial,sans-serif;
+  color:var(--ink);
+  background:var(--bg);
+}
+body {background:var(--bg)}
+.app>header {min-height:0;background:#fff;color:var(--ink);border-bottom:1px solid var(--line);box-shadow:none}
+.app>header .masthead {min-height:58px;max-width:1440px;padding-inline:28px;gap:24px}
+.app>header .brand {display:inline-flex;align-items:center;gap:8px;color:var(--ink);font-size:21px;font-weight:600;line-height:1.15;letter-spacing:0;white-space:nowrap}
+.app>header .brand-mark {flex:none;width:25px;height:25px}
+.app>header .brand small {margin:0;color:var(--muted);font-weight:400;line-height:1.2}
+.app>header nav button {color:var(--muted);background:transparent;border:0;min-height:38px;font-size:15px;font-weight:500;line-height:1.2;padding:8px 14px;border-radius:6px}
+.app>header nav button[aria-pressed=true] {background:var(--chip);color:var(--acc)}
+.app>header nav button span {display:none}
+.bottom-nav {background:#fff;border-top:1px solid var(--line)}
+.bottom-nav button {color:var(--muted)}
+.bottom-nav button[aria-pressed=true] {background:var(--chip);color:var(--acc)}
+
+.left-panel,.sheet,.layer-box,.search input,.fab,.routes-pill {border-radius:10px;border-color:var(--line)}
+.left-toggle {background:var(--chip)}
+.chip.on {background:var(--acc);border-color:var(--acc)}
+.card-grid .primary {background:var(--ink);border-color:var(--ink)}
+
+@media(max-width:760px) {
+  .app>header .masthead {padding-inline:14px;gap:14px}
+}

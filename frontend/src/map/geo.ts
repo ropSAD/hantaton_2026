@@ -1,0 +1,23 @@
+export type LngLat=[number,number];
+export function metres([a,b]:LngLat,[c,d]:LngLat){
+  const k=Math.PI/180,x=(c-a)*k*Math.cos((b+d)/2*k),y=(d-b)*k;
+  return Math.sqrt(x*x+y*y)*6371000;
+}
+// Position along a polyline at fraction t (0..1), by length.
+export function along(path:LngLat[],t:number):LngLat{
+  if(path.length<2)return path[0];
+  const lengths=path.slice(1).map((p,i)=>metres(path[i],p)),total=lengths.reduce((a,b)=>a+b,0);
+  if(!total)return path[path.length-1];
+  let left=Math.max(0,Math.min(1,t))*total;
+  for(let i=0;i<lengths.length;i++){
+    if(left<=lengths[i]){const f=lengths[i]?left/lengths[i]:0;return [path[i][0]+(path[i+1][0]-path[i][0])*f,path[i][1]+(path[i+1][1]-path[i][1])*f];}
+    left-=lengths[i];
+  }
+  return path[path.length-1];
+}
+export function bounds(points:LngLat[]):[LngLat,LngLat]|null{
+  if(!points.length)return null;
+  let [w,s]=points[0],[e,n]=points[0];
+  for(const [x,y] of points){w=Math.min(w,x);e=Math.max(e,x);s=Math.min(s,y);n=Math.max(n,y);}
+  return [[w,s],[e,n]];
+}
